@@ -14,6 +14,7 @@ ts-rs = { workspace = true }
 schemars = { workspace = true }
 roxmltree = "0.21"
 quick-xml = { workspace = true, features = ["serialize"] }
+resvg = "0.51"
 
 [dev-dependencies]
 serde_json = { workspace = true }
