@@ -2617,6 +2617,27 @@ fn pattern_content_units_attr(units: PatternContentUnits) -> &'static str {
     }
 }
 
+fn blend_mode_attr(mode: BlendMode) -> &'static str {
+    match mode {
+        BlendMode::Normal => "normal",
+        BlendMode::Multiply => "multiply",
+        BlendMode::Screen => "screen",
+        BlendMode::Overlay => "overlay",
+        BlendMode::Darken => "darken",
+        BlendMode::Lighten => "lighten",
+        BlendMode::ColorDodge => "color-dodge",
+        BlendMode::ColorBurn => "color-burn",
+        BlendMode::HardLight => "hard-light",
+        BlendMode::SoftLight => "soft-light",
+        BlendMode::Difference => "difference",
+        BlendMode::Exclusion => "exclusion",
+        BlendMode::Hue => "hue",
+        BlendMode::Saturation => "saturation",
+        BlendMode::Color => "color",
+        BlendMode::Luminosity => "luminosity",
+    }
+}
+
 fn write_clip_path<W: std::io::Write>(
     writer: &mut Writer<W>,
     clip: &ClipPath,
@@ -2717,7 +2738,7 @@ fn write_filter_primitive<W: std::io::Write>(
             let mut fe = BytesStart::new("feBlend");
             fe.push_attribute(("in", in_.as_str()));
             fe.push_attribute(("in2", in2.as_str()));
-            fe.push_attribute(("mode", format!("{:?}", mode).to_lowercase().as_str()));
+            fe.push_attribute(("mode", blend_mode_attr(*mode)));
             if let Some(result) = result {
                 fe.push_attribute(("result", result.as_str()));
             }
