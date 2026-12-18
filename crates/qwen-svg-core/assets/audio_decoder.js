@@ -139,11 +139,15 @@ class CodeAudioDecoder {
         const channelData = audioBuffer.getChannelData(0);
         for (let i = 0; i < totalSamples; i++) {
             let sample = 0;
+            // Normalize by max(1, weight) to preserve Hann window fade-in/out at edges
+            // where only one window contributes (weight < 1).
+            const tonalWeight = Math.max(1, tonalWeights[i]);
+            const noiseWeight = Math.max(1, noiseWeights[i]);
             if (tonalWeights[i] > this.frameWeightEpsilon) {
-                sample += tonalData[i] / tonalWeights[i];
+                sample += tonalData[i] / tonalWeight;
             }
             if (noiseWeights[i] > this.frameWeightEpsilon) {
-                sample += noiseData[i] / noiseWeights[i];
+                sample += noiseData[i] / noiseWeight;
             }
             channelData[i] = Math.max(-1, Math.min(1, sample));
         }
@@ -193,6 +197,9 @@ class CodeAudioDecoder {
     // Play the decoded audio
     async play() {
         const audioContext = this.getAudioContext();
+        if (audioContext.state === 'suspended') {
+            await audioContext.resume();
+        }
         const buffer = await this.decode();
         const source = audioContext.createBufferSource();
         source.buffer = buffer;
@@ -208,8 +215,9 @@ if (typeof document !== 'undefined') {
         const svgElements = document.querySelectorAll('svg[data-qwen-code-audio="true"]');
         svgElements.forEach(svg => {
             svg.style.cursor = 'pointer';
+            // Create decoder once per SVG element
+            const decoder = new CodeAudioDecoder(svg);
             svg.addEventListener('click', async () => {
-                const decoder = new CodeAudioDecoder(svg);
                 await decoder.play();
             });
         });

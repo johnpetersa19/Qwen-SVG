@@ -128,6 +128,22 @@ fn validate_image(image: &CodeImage, prefix: &str, strict: bool, report: &mut Va
         record_id(gradient.0.clone(), &mut seen, &mut duplicates);
         defined.insert(gradient.0.clone());
     }
+    for clip in image.defs.clip_paths.keys() {
+        record_id(clip.0.clone(), &mut seen, &mut duplicates);
+        defined.insert(clip.0.clone());
+    }
+    for mask in image.defs.masks.keys() {
+        record_id(mask.0.clone(), &mut seen, &mut duplicates);
+        defined.insert(mask.0.clone());
+    }
+    for filter in image.defs.filters.keys() {
+        record_id(filter.0.clone(), &mut seen, &mut duplicates);
+        defined.insert(filter.0.clone());
+    }
+    for pattern in image.defs.patterns.keys() {
+        record_id(pattern.0.clone(), &mut seen, &mut duplicates);
+        defined.insert(pattern.0.clone());
+    }
     for layer in &image.layers {
         record_id(layer.id.0.clone(), &mut seen, &mut duplicates);
         defined.insert(layer.id.0.clone());

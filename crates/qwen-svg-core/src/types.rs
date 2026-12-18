@@ -309,7 +309,174 @@ pub enum GradientUnits {
 pub struct Defs {
     pub linear_gradients: HashMap<ElementId, LinearGradient>,
     pub radial_gradients: HashMap<ElementId, RadialGradient>,
-    // patterns, clip_paths, masks, filters can be added later
+    pub clip_paths: HashMap<ElementId, ClipPath>,
+    pub masks: HashMap<ElementId, Mask>,
+    pub filters: HashMap<ElementId, Filter>,
+    pub patterns: HashMap<ElementId, Pattern>,
+}
+
+/// ClipPath definition
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipPath {
+    pub id: ElementId,
+    pub clip_path_units: ClipPathUnits,
+    pub elements: Vec<Element>,
+}
+
+/// Mask definition
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct Mask {
+    pub id: ElementId,
+    pub mask_units: MaskUnits,
+    pub mask_content_units: MaskContentUnits,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub elements: Vec<Element>,
+}
+
+/// Filter definition
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct Filter {
+    pub id: ElementId,
+    pub filter_units: FilterUnits,
+    pub primitive_units: FilterPrimitiveUnits,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub primitives: Vec<FilterPrimitive>,
+}
+
+/// Pattern definition
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct Pattern {
+    pub id: ElementId,
+    pub pattern_units: PatternUnits,
+    pub pattern_content_units: PatternContentUnits,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub elements: Vec<Element>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema, Default)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipPathUnits {
+    #[default]
+    UserSpaceOnUse,
+    ObjectBoundingBox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema, Default)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum MaskUnits {
+    #[default]
+    UserSpaceOnUse,
+    ObjectBoundingBox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema, Default)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum MaskContentUnits {
+    #[default]
+    UserSpaceOnUse,
+    ObjectBoundingBox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema, Default)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum FilterUnits {
+    #[default]
+    UserSpaceOnUse,
+    ObjectBoundingBox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema, Default)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum FilterPrimitiveUnits {
+    #[default]
+    UserSpaceOnUse,
+    ObjectBoundingBox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema, Default)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum PatternUnits {
+    #[default]
+    UserSpaceOnUse,
+    ObjectBoundingBox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema, Default)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum PatternContentUnits {
+    #[default]
+    UserSpaceOnUse,
+    ObjectBoundingBox,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum FilterPrimitive {
+    GaussianBlur {
+        in_: String,
+        std_deviation: f32,
+        result: Option<String>,
+    },
+    Offset {
+        in_: String,
+        dx: f32,
+        dy: f32,
+        result: Option<String>,
+    },
+    Blend {
+        in_: String,
+        in2: String,
+        mode: BlendMode,
+        result: Option<String>,
+    },
+    // Add more as needed
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum BlendMode {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
 }
 
 /// Path command types for SVG path data

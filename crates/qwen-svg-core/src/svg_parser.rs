@@ -71,11 +71,11 @@ fn parse_code_image(root: Node) -> Result<QwenSvgDocument> {
 
     let width = match root.attribute("width") {
         Some(value) => parse_length_with_reference(value, viewport_width)?,
-        None => 512.0,
+        None => viewport_width,
     };
     let height = match root.attribute("height") {
         Some(value) => parse_length_with_reference(value, viewport_height)?,
-        None => 512.0,
+        None => viewport_height,
     };
 
     let mut defs = Defs::default();
@@ -173,13 +173,11 @@ fn parse_layer(
         .attribute("data-qwen-layer-name")
         .map(str::to_string)
         .unwrap_or_else(|| id.0.clone());
-    let hidden_by_display = node
-        .attribute("display")
-        .or_else(|| style_property(&node, "display"))
+    let hidden_by_display = style_property(&node, "display")
+        .or_else(|| node.attribute("display"))
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("none"));
-    let hidden_by_visibility = node
-        .attribute("visibility")
-        .or_else(|| style_property(&node, "visibility"))
+    let hidden_by_visibility = style_property(&node, "visibility")
+        .or_else(|| node.attribute("visibility"))
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("hidden"));
     let visible = !hidden_by_display && !hidden_by_visibility;
     let locked = node.attribute("data-qwen-layer-locked") == Some("true");
@@ -602,11 +600,223 @@ fn parse_defs(node: Node) -> Result<Defs> {
                 let grad = parse_radial_gradient(child)?;
                 defs.radial_gradients.insert(grad.id.clone(), grad);
             }
+            "clipPath" => {
+                let clip = parse_clip_path(child)?;
+                defs.clip_paths.insert(clip.id.clone(), clip);
+            }
+            "mask" => {
+                let mask = parse_mask(child)?;
+                defs.masks.insert(mask.id.clone(), mask);
+            }
+            "filter" => {
+                let filter = parse_filter(child)?;
+                defs.filters.insert(filter.id.clone(), filter);
+            }
+            "pattern" => {
+                let pattern = parse_pattern(child)?;
+                defs.patterns.insert(pattern.id.clone(), pattern);
+            }
             _ => {}
         }
     }
 
     Ok(defs)
+}
+
+fn parse_clip_path(node: Node) -> Result<ClipPath> {
+    let id = node
+        .attribute("id")
+        .map(ElementId::new)
+        .unwrap_or_else(|| ElementId::generate("clip"));
+    let clip_path_units = match node.attribute("clipPathUnits") {
+        Some("objectBoundingBox") => ClipPathUnits::ObjectBoundingBox,
+        _ => ClipPathUnits::UserSpaceOnUse,
+    };
+    let mut elements = Vec::new();
+    for child in node.children() {
+        if let Some(elem) = parse_element(child, &Defs::default(), 512.0, 512.0)? {
+            elements.push(elem);
+        }
+    }
+    Ok(ClipPath {
+        id,
+        clip_path_units,
+        elements,
+    })
+}
+
+fn parse_mask(node: Node) -> Result<Mask> {
+    let id = node
+        .attribute("id")
+        .map(ElementId::new)
+        .unwrap_or_else(|| ElementId::generate("mask"));
+    let mask_units = match node.attribute("maskUnits") {
+        Some("objectBoundingBox") => MaskUnits::ObjectBoundingBox,
+        _ => MaskUnits::UserSpaceOnUse,
+    };
+    let mask_content_units = match node.attribute("maskContentUnits") {
+        Some("objectBoundingBox") => MaskContentUnits::ObjectBoundingBox,
+        _ => MaskContentUnits::UserSpaceOnUse,
+    };
+    let x = parse_length_attr(&node, "x", 0.0, 512.0)?;
+    let y = parse_length_attr(&node, "y", 0.0, 512.0)?;
+    let width = parse_length_attr(&node, "width", 512.0, 512.0)?;
+    let height = parse_length_attr(&node, "height", 512.0, 512.0)?;
+    let mut elements = Vec::new();
+    for child in node.children() {
+        if let Some(elem) = parse_element(child, &Defs::default(), 512.0, 512.0)? {
+            elements.push(elem);
+        }
+    }
+    Ok(Mask {
+        id,
+        mask_units,
+        mask_content_units,
+        x,
+        y,
+        width,
+        height,
+        elements,
+    })
+}
+
+fn parse_filter(node: Node) -> Result<Filter> {
+    let id = node
+        .attribute("id")
+        .map(ElementId::new)
+        .unwrap_or_else(|| ElementId::generate("filter"));
+    let filter_units = match node.attribute("filterUnits") {
+        Some("objectBoundingBox") => FilterUnits::ObjectBoundingBox,
+        _ => FilterUnits::UserSpaceOnUse,
+    };
+    let primitive_units = match node.attribute("primitiveUnits") {
+        Some("objectBoundingBox") => FilterPrimitiveUnits::ObjectBoundingBox,
+        _ => FilterPrimitiveUnits::UserSpaceOnUse,
+    };
+    let x = parse_length_attr(&node, "x", -0.1, 512.0)?;
+    let y = parse_length_attr(&node, "y", -0.1, 512.0)?;
+    let width = parse_length_attr(&node, "width", 1.2, 512.0)?;
+    let height = parse_length_attr(&node, "height", 1.2, 512.0)?;
+    let mut primitives = Vec::new();
+    for child in node.children() {
+        if let Some(primitive) = parse_filter_primitive(child)? {
+            primitives.push(primitive);
+        }
+    }
+    Ok(Filter {
+        id,
+        filter_units,
+        primitive_units,
+        x,
+        y,
+        width,
+        height,
+        primitives,
+    })
+}
+
+fn parse_filter_primitive(node: Node) -> Result<Option<FilterPrimitive>> {
+    match node.tag_name().name() {
+        "feGaussianBlur" => {
+            let in_ = node.attribute("in").unwrap_or("SourceGraphic").to_string();
+            let std_deviation = node
+                .attribute("stdDeviation")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0);
+            let result = node.attribute("result").map(str::to_string);
+            Ok(Some(FilterPrimitive::GaussianBlur {
+                in_,
+                std_deviation,
+                result,
+            }))
+        }
+        "feOffset" => {
+            let in_ = node.attribute("in").unwrap_or("SourceGraphic").to_string();
+            let dx = node
+                .attribute("dx")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0);
+            let dy = node
+                .attribute("dy")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0);
+            let result = node.attribute("result").map(str::to_string);
+            Ok(Some(FilterPrimitive::Offset {
+                in_,
+                dx,
+                dy,
+                result,
+            }))
+        }
+        "feBlend" => {
+            let in_ = node.attribute("in").unwrap_or("SourceGraphic").to_string();
+            let in2 = node
+                .attribute("in2")
+                .unwrap_or("BackgroundImage")
+                .to_string();
+            let mode = match node.attribute("mode") {
+                Some("multiply") => BlendMode::Multiply,
+                Some("screen") => BlendMode::Screen,
+                Some("overlay") => BlendMode::Overlay,
+                Some("darken") => BlendMode::Darken,
+                Some("lighten") => BlendMode::Lighten,
+                Some("color-dodge") => BlendMode::ColorDodge,
+                Some("color-burn") => BlendMode::ColorBurn,
+                Some("hard-light") => BlendMode::HardLight,
+                Some("soft-light") => BlendMode::SoftLight,
+                Some("difference") => BlendMode::Difference,
+                Some("exclusion") => BlendMode::Exclusion,
+                Some("hue") => BlendMode::Hue,
+                Some("saturation") => BlendMode::Saturation,
+                Some("color") => BlendMode::Color,
+                Some("luminosity") => BlendMode::Luminosity,
+                _ => BlendMode::Normal,
+            };
+            let result = node.attribute("result").map(str::to_string);
+            Ok(Some(FilterPrimitive::Blend {
+                in_,
+                in2,
+                mode,
+                result,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_pattern(node: Node) -> Result<Pattern> {
+    let id = node
+        .attribute("id")
+        .map(ElementId::new)
+        .unwrap_or_else(|| ElementId::generate("pattern"));
+    let pattern_units = match node.attribute("patternUnits") {
+        Some("objectBoundingBox") => PatternUnits::ObjectBoundingBox,
+        _ => PatternUnits::UserSpaceOnUse,
+    };
+    let pattern_content_units = match node.attribute("patternContentUnits") {
+        Some("objectBoundingBox") => PatternContentUnits::ObjectBoundingBox,
+        _ => PatternContentUnits::UserSpaceOnUse,
+    };
+    let x = parse_length_attr(&node, "x", 0.0, 512.0)?;
+    let y = parse_length_attr(&node, "y", 0.0, 512.0)?;
+    let width = parse_length_attr(&node, "width", 512.0, 512.0)?;
+    let height = parse_length_attr(&node, "height", 512.0, 512.0)?;
+    let mut elements = Vec::new();
+    for child in node.children() {
+        if let Some(elem) = parse_element(child, &Defs::default(), 512.0, 512.0)? {
+            elements.push(elem);
+        }
+    }
+    Ok(Pattern {
+        id,
+        pattern_units,
+        pattern_content_units,
+        x,
+        y,
+        width,
+        height,
+        elements,
+    })
 }
 
 fn parse_gradient_coord(attr: Option<&str>) -> Option<f32> {

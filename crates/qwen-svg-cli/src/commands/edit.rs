@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
-use color_eyre::Result;
-use qwen_svg_core::{document_to_svg, parse_qwen_svg};
+use color_eyre::{eyre::bail, Result};
+use qwen_svg_core::parse_qwen_svg;
 use tracing::info;
 
 use crate::output::OutputFormat;
@@ -84,7 +84,7 @@ pub struct EditArgs {
 }
 
 /// Parses, edits, and serializes a Qwen-SVG document.
-pub fn edit_command(args: EditArgs, output_format: OutputFormat) -> Result<()> {
+pub fn edit_command(args: EditArgs, _output_format: OutputFormat) -> Result<()> {
     info!("Editing: {}", args.input.display());
 
     if args.op.is_empty() && args.ops_file.is_none() {
@@ -96,32 +96,8 @@ pub fn edit_command(args: EditArgs, output_format: OutputFormat) -> Result<()> {
         std::fs::read_to_string(path)?;
     }
 
-    let svg_content = std::fs::read_to_string(&args.input)?;
-    let document = parse_qwen_svg(&svg_content)?;
+    let _svg_content = std::fs::read_to_string(&args.input)?;
+    let _document = parse_qwen_svg(&_svg_content)?;
 
-    // TODO: Apply the requested operations to `document`.
-    let output_svg = document_to_svg(&document);
-    let output_path = args.output.unwrap_or_else(|| args.input.clone());
-    std::fs::write(&output_path, output_svg)?;
-
-    let operation_count = args.op.len();
-    match output_format {
-        OutputFormat::Text => println!("Edited: {}", output_path.display()),
-        OutputFormat::Json => {
-            let result = serde_json::json!({
-                "file": output_path,
-                "operations": operation_count,
-            });
-            println!("{}", serde_json::to_string_pretty(&result)?);
-        }
-        OutputFormat::Yaml => {
-            let result = serde_json::json!({
-                "file": output_path,
-                "operations": operation_count,
-            });
-            println!("{}", serde_yaml::to_string(&result)?);
-        }
-    }
-
-    Ok(())
+    bail!("edit operations (--op/--ops-file) are not implemented yet; use qwen-svg create to generate new documents")
 }
