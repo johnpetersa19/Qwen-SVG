@@ -14,17 +14,17 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 | Métrica | Valor |
 |---------|-------|
 | Crates no workspace | 4 (`qwen-svg-core`, `qwen-svg-cli`, `qwen-svg-mcp`, `qwen-svg-gtk`) |
-| Arquivos Rust | 43 |
-| Linhas de código Rust | 8 265 |
-| Maior arquivo | `crates/qwen-svg-core/src/serializer/common.rs` (482 linhas) — `svg_parser.rs` (3 768) foi modularizado na Pré-Fase 3 |
-| Bindings TypeScript | 82 arquivos `.ts` em `crates/qwen-svg-core/bindings/` |
-| Testes totais | 107 (84 unit + 18 integration + 3 MCP + 2 CLI e2e) |
+| Arquivos Rust | 44 |
+| Linhas de código Rust | 9 454 |
+| Maior arquivo | `crates/qwen-svg-core/src/edit.rs` (956 linhas) — contrato de edição + `apply_operations` |
+| Bindings TypeScript | 84 arquivos `.ts` em `crates/qwen-svg-core/bindings/` |
+| Testes totais | 126 (99 unit + 18 integration + 3 MCP + 6 CLI e2e) |
 | `cargo fmt --check` | ✅ passa |
 | `cargo check --workspace --all-targets` | ✅ passa |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✅ passa |
-| `cargo test --workspace --all-targets` | ✅ 107 passed |
+| `cargo test --workspace --all-targets` | ✅ 126 passed |
 | CI | ✅ `.github/workflows/ci.yml` (jobs core/cli/mcp e GTK4 separados) |
-| Último commit | `cbda785` (branch `rust-cli`) |
+| Último commit | `190dd49` (branch `rust-cli`) |
 
 ### O que **já está implementado** (Fase 1 completa + Fase 2 bugs corrigidos + parte da Fase 6)
 
@@ -42,6 +42,8 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 - ✅ Serializer AST → SVG (`document_to_svg`) usando `quick-xml` 0.31
 - ✅ **Pré-Fase 3 concluída**: `svg_parser.rs` (3 768 linhas) dividido em `parser/` (9 módulos: mod, lengths, defs, transform, style, elements, text, audio, paths) e `serializer/` (7 módulos: mod, common, defs, video, language, audio, multimodal) + `impls.rs`, com API pública preservada
 - ✅ **Contrato de edição unificado** (`core/src/edit.rs`): `EditOperation` + `StyleParams`/`PaintParams`/`TransformParams`/`AnimationParams`/`TextParams`/`CosineWindowParams`/`BandWindowParams` com serde + JsonSchema + TS — CLI (`--ops-json`/`--ops-file`) e MCP (`edit_svg`) compartilham o mesmo tipo
+- ✅ **Render PNG real** (`core/src/render.rs`): `render_png`/`render_svg_png` via `resvg` 0.51 (re-exports `resvg::usvg`/`resvg::tiny_skia`), `RenderOptions` (scale/width/height/background), `RenderError` tipado
+- ✅ **`apply_operations` real** (`core/src/edit.rs`): `EditOutcome {applied, failures[{index, operation, message}]}` — falhas por operação sem abortar o lote; busca recursiva em grupos; 11 operações de AST + janelas de áudio
 - ✅ Marcadores de modalidade (`data-qwen-code-*`) preservados no round-trip
 - ✅ **Layers marcadas** (`data-qwen-layer="true"`) com name/locked/visible preservados; layers invisíveis (`display="none"`) preservadas, com precedência style > atributo
 - ✅ Criação normalizada de documentos (`create_document`, `CreateDocumentOptions`, `DocumentKind`)
@@ -60,9 +62,9 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 - ✅ Arquitetura modular: `main.rs` só faz parsing/dispatch; cada comando em `src/commands/`
 - ✅ Comandos implementados:
   - `create` — image/video/text/audio/multimodal com metadados (**aceita `--language`**)
-  - `edit` — **exige operações (`--ops-json`/`--ops-file`), não sobrescreve sem elas**; usa o `EditOperation` unificado do core; execução real é stub `bail!("not implemented yet")`
+  - `edit` — **executa de verdade**: aplica `EditOperation` do core, grava o SVG quando `applied > 0`, reporta falhas por operação, exit ≠0 se houver falhas
   - `validate` — valida 1+ arquivos, relatório JSON/YAML/texto, **`--strict` funcional, exit code ≠0 se inválido, captura erro de I/O por arquivo, imprime warnings**
-  - `render` — **stub explícito sem stdout poluído e sem gravar placeholder**
+  - `render` — **PNG real** via `resvg` (`--background` hex, `--width`/`--height`/`--scale`); outros formatos falham explícito sem gravar placeholder
   - `extract` — stub explícito (`bail!("not implemented yet")`)
   - `compose` — stub explícito (`bail!("not implemented yet")`)
   - `mcp` — inicia servidor MCP (stdio/HTTP/SSE)
@@ -404,16 +406,16 @@ Obs.: `TOOLS` = `&["create_svg", "validate_svg"]`; `server.rs` expõe só essas 
 
 ---
 
-### **Fase 3: CodeImage - Edição Vetorial Completa** ❌ **PENDENTE** (após Pré-Fase 3)
-| Tarefa | Descrição | Dependências |
-|--------|-----------|--------------|
-| 3.1 | `CodeImage::add_path()`, `remove_element()`, `update_element()` | `kurbo` + tipos existentes |
-| 3.2 | Gradientes: `LinearGradient`, `RadialGradient`, `GradientStop` | tipos já existem ✅ |
-| 3.3 | Grupos hierárquicos com transform/opacity/clip_path | `Element::Group` existe ✅ |
-| 3.4 | Operações booleanas (union/difference/intersection) | **`flo_curves`** (path arithmetic Curve-exact: `path_add`/`path_sub`/`path_intersect`) + **`i_overlay`** ou **`i_curve`** (fallback polygonal) |
-| 3.5 | Path simplification | **`geo::Simplify`** e/ou `flo_curves::bezier::path::fit_curve` (refit Bézier) |
-| 3.6 | Import SVG externo → `CodeImage` (preservar semântica) | parser atual ✅ |
-| 3.7 | Export PNG via `resvg` + `tiny-skia` | `resvg` + `tiny-skia` |
+### **Fase 3: CodeImage - Edição Vetorial Completa** 🟡 **PARCIAL** (render ✅, edit AST ✅; booleanas/simplify pendentes)
+| Tarefa | Descrição | Dependências | Status |
+|--------|-----------|--------------|--------|
+| 3.1 | `CodeImage::add_path()`, `remove_element()`, `update_element()` | `kurbo` + tipos existentes | ✅ `apply_operations` (add/remove/update path, set fill/stroke/opacity/transform, group/ungroup, layers) |
+| 3.2 | Gradientes: `LinearGradient`, `RadialGradient`, `GradientStop` | tipos já existem ✅ | ✅ `set_fill` aceita `GradientRef`/`PatternRef` |
+| 3.3 | Grupos hierárquicos com transform/opacity/clip_path | `Element::Group` existe ✅ | ✅ group/ungroup com busca recursiva |
+| 3.4 | Operações booleanas (union/difference/intersection) | **`flo_curves`** (path arithmetic Curve-exact) + **`i_overlay`** ou **`i_curve`** (fallback polygonal) | ❌ pendente |
+| 3.5 | Path simplification | **`geo::Simplify`** e/ou `flo_curves::bezier::path::fit_curve` (refit Bézier) | ❌ pendente |
+| 3.6 | Import SVG externo → `CodeImage` (preservar semântica) | parser atual ✅ | ✅ `parse_qwen_svg` + `apply_operations` |
+| 3.7 | Export PNG via `resvg` + `tiny-skia` | `resvg` + `tiny-skia` | ✅ `render_png`/`render_svg_png` + CLI `render --format png` |
 
 > ⚠️ **Nota técnica (vitoria de auditoria):**`lyon` **não** faz boolean ops nem simplificação — ficou **removido**. Usar `kurbo` (geometria/bbox) + `flo_curves` (boolean ops preservando curvas) ou `i_overlay`/`i_curve` (overlay polinomial de alta performance). flo_curves pode panicar em inputs degenerados — envolver com `catch_unwind` e/ou recorrer a i_overlay quando seus resultados divergirem do polygonal (padrão já usado por projetos sérios: flo_curves como "curve-exact lane" + i_overlay como "polygon lane" + verificação cruzada).
 
@@ -444,7 +446,9 @@ impl CodeImage {
 | `crates/qwen-svg-core/tests/render.rs` | 🆕 criar | Testes de PNG (dimensões, cabeçalho PNG, escala, background) |
 | `crates/qwen-svg-cli/tests/cli.rs` | ✏️ alterar | E2E `edit` + `render` PNG |
 
-**Entrega MCP desta fase (Fase 3 → MCP):** exponha `edit_svg` + `render_svg` (PNG) + sandbox `--root` + teste e2e stdio neste fim de fase (ver Fase 7, Incremental).
+**Entrega MCP desta fase (Fase 3 → MCP):** exponha `edit_svg` + `render_svg` (PNG) + sandbox `--root` + teste e2e stdio — **próximo passo imediato** (ver Fase 7, Incremental).
+
+**Nota de contrato:** `add_path` gera id `path-N` com contador global (não previsível para o chamador) — o `edit_svg` do MCP deve reportar os ids criados no resultado.
 
 ---
 
@@ -706,7 +710,7 @@ tempfile = "3.8"
 |--------|------|--------------------------|
 | 1-2 | **Fases 1 e 2** | ✅ **CONCLUÍDAS** — Core + Parser + CLI + MCP stdio + 17 bugs + 95 testes |
 | 3 | **Pré-Fase 3** | ✅ **CONCLUÍDA** — CI, modularização, roxmltree 0.21.3, EditOperation unificado, trim tokio (107 testes) |
-| 4 | **Fase 3** | `edit` real + `render` PNG (`kurbo`+`flo_curves`/`i_overlay` + `resvg`+`tiny-skia`) |
+| 4 | **Fase 3** | ✅ `render` PNG + `edit` AST real concluídos; restam booleanas/simplify (`kurbo`+`flo_curves`/`i_overlay`) e MCP incremental |
 | 5 | **Fase 4** | `CodeVideo` runtime SMIL/keyframes + MP4/WebM (pipe `ffmpeg` do sistema) + GIF |
 | 6 | **Fase 5** | `CodeLanguage` layout (`parley`/`fontdb`) + caligrafia ink (`ttf-parser`/`kurbo`) |
 | 7 | **Fase 6** | `CodeAudio` encoder/decoder (`symphonia`/`rubato`/`rustdct`/`rustfft`) + WASM |
@@ -718,12 +722,12 @@ tempfile = "3.8"
 ## 🎁 Próximos Passos Imediatos (prioridade)
 
 1. ~~**Pré-Fase 3**~~ ✅ **CONCLUÍDA** (`cbda785`) — CI mínimo, `svg_parser.rs` modularizado, `roxmltree` 0.21.3, `EditOperation` unificado no core, tokio enxuto (107 testes).
-2. **`edit` real** — criar `core/src/edit.rs` implementando as ops com `kurbo`+`flo_curves`/`i_overlay` e ligar ao `cli/commands/edit.rs` (enum unificado).
-3. **`render` PNG** — criar `core/src/render.rs` com `resvg` + `tiny-skia` e substituir o stub em `cli/commands/render.rs`.
-4. **MCP Fase 3** — `edit_svg` + `render_svg` (PNG) + sandbox `--root` + teste e2e stdio → produto utilizável (Claude Desktop / Cursor) em Semana 3.
+2. ~~**`edit` real (AST)**~~ ✅ **CONCLUÍDO** (`190dd49`) — `apply_operations` com 11 ops + janelas de áudio; CLI executa de verdade.
+3. ~~**`render` PNG**~~ ✅ **CONCLUÍDO** (`1cf3303`) — `resvg` 0.51 + `tiny-skia`, CLI `render --format png`.
+4. **MCP Fase 3** — `edit_svg` + `render_svg` (PNG) + sandbox `--root` + teste e2e stdio → produto utilizável (Claude Desktop / Cursor).
 5. **Fase 4** — MP4/WebM via pipe para `ffmpeg` do sistema + GIF animado (`gif`) + runtime de animação/timeline.
 
 ---
 
 *Última auditoria: 18/12/2026*
-*Versão: 4.1 — Pré-Fase 3 concluída (CI, parser/serializer modularizados, roxmltree 0.21.3, EditOperation unificado, tokio enxuto; 107 testes)*
+*Versão: 4.2 — Fase 3a/3b concluídas (render PNG resvg, apply_operations com 11 ops AST; 126 testes); restam booleanas/simplify + MCP incremental*
