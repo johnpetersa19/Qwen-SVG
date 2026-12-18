@@ -7,6 +7,11 @@
 //! (see ROTEIRO_CLI_TOOL_RUST.md, Fase 3); for now callers can validate and
 //! round-trip the operations without applying them.
 
+use crate::parser::parse_path_data;
+use crate::types::{
+    BandBin, BandWindow, CodeAudio, CodeImage, CosineBin, CosineWindow, Element, ElementId, Layer,
+    Paint, QwenSvgDocument, Style, Transform,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -169,9 +174,450 @@ pub struct BandBinParams {
     pub energy: f32,
 }
 
+/// Result of applying a batch of edit operations.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct EditOutcome {
+    /// Number of operations successfully applied.
+    pub applied: usize,
+    /// Per-operation failures, in batch order.
+    pub failures: Vec<EditFailure>,
+}
+
+/// A single failed operation inside a batch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct EditFailure {
+    /// Position of the operation in the submitted batch.
+    pub index: usize,
+    /// Snake-case operation tag (e.g. `set_fill`).
+    pub operation: String,
+    pub message: String,
+}
+
+fn operation_tag(operation: &EditOperation) -> &'static str {
+    match operation {
+        EditOperation::AddPath { .. } => "add_path",
+        EditOperation::RemovePath { .. } => "remove_path",
+        EditOperation::UpdatePath { .. } => "update_path",
+        EditOperation::SetFill { .. } => "set_fill",
+        EditOperation::SetStroke { .. } => "set_stroke",
+        EditOperation::SetOpacity { .. } => "set_opacity",
+        EditOperation::SetTransform { .. } => "set_transform",
+        EditOperation::Group { .. } => "group",
+        EditOperation::Ungroup { .. } => "ungroup",
+        EditOperation::AddLayer { .. } => "add_layer",
+        EditOperation::RemoveLayer { .. } => "remove_layer",
+        EditOperation::AddAnimation { .. } => "add_animation",
+        EditOperation::AddText { .. } => "add_text",
+        EditOperation::AddCosineWindow { .. } => "add_cosine_window",
+        EditOperation::AddBandWindow { .. } => "add_band_window",
+    }
+}
+
+/// Applies a batch of edit operations to a document, reporting per-operation
+/// failures instead of aborting the batch.
+///
+/// Element/layer operations require an image-like document (image, video or
+/// language); audio documents only accept window operations. Successfully
+/// applied operations mutate the document in place.
+pub fn apply_operations(
+    document: &mut QwenSvgDocument,
+    operations: &[EditOperation],
+) -> EditOutcome {
+    match document {
+        QwenSvgDocument::Audio(audio) => apply_audio_operations(audio, operations),
+        QwenSvgDocument::MultiModal { .. } => EditOutcome {
+            applied: 0,
+            failures: operations
+                .iter()
+                .enumerate()
+                .map(|(index, operation)| EditFailure {
+                    index,
+                    operation: operation_tag(operation).to_string(),
+                    message: "multimodal editing is not supported yet".to_string(),
+                })
+                .collect(),
+        },
+        QwenSvgDocument::Image(_) | QwenSvgDocument::Video(_) | QwenSvgDocument::Language(_) => {
+            let image = match document {
+                QwenSvgDocument::Image(image) => image,
+                QwenSvgDocument::Video(video) => &mut video.base_image,
+                QwenSvgDocument::Language(language) => &mut language.base_image,
+                _ => unreachable!("matched above"),
+            };
+            apply_layer_operations(image, operations)
+        }
+    }
+}
+
+fn apply_layer_operations(image: &mut CodeImage, operations: &[EditOperation]) -> EditOutcome {
+    let mut outcome = EditOutcome::default();
+    for (index, operation) in operations.iter().enumerate() {
+        let result = apply_layer_operation(image, operation);
+        match result {
+            Ok(()) => outcome.applied += 1,
+            Err(message) => outcome.failures.push(EditFailure {
+                index,
+                operation: operation_tag(operation).to_string(),
+                message,
+            }),
+        }
+    }
+    outcome
+}
+
+fn apply_layer_operation(image: &mut CodeImage, operation: &EditOperation) -> Result<(), String> {
+    match operation {
+        EditOperation::AddPath {
+            layer_id,
+            path_data,
+            style,
+        } => {
+            let data = parse_path_data(path_data).map_err(|error| error.to_string())?;
+            let layer = find_layer_mut(&mut image.layers, layer_id)
+                .ok_or_else(|| format!("layer '{layer_id}' not found"))?;
+            layer.elements.push(Element::Path {
+                id: ElementId::generate("path"),
+                data,
+                style: style_from_params(style.clone()),
+            });
+            Ok(())
+        }
+        EditOperation::RemovePath { element_id } => {
+            if remove_element_by_id(&mut image.layers, element_id).is_some() {
+                Ok(())
+            } else {
+                Err(format!("element '{element_id}' not found"))
+            }
+        }
+        EditOperation::UpdatePath {
+            element_id,
+            path_data,
+        } => {
+            let data = parse_path_data(path_data).map_err(|error| error.to_string())?;
+            match with_element_in_layers(&mut image.layers, element_id)? {
+                Element::Path { data: existing, .. } => {
+                    *existing = data;
+                    Ok(())
+                }
+                _ => Err(format!("element '{element_id}' is not a path")),
+            }
+        }
+        EditOperation::SetFill { element_id, fill } => {
+            let paint = paint_from_params(fill)
+                .map_err(|message| format!("invalid fill for element '{element_id}': {message}"))?;
+            with_element_style(&mut image.layers, element_id, move |style| {
+                style.fill = paint;
+            })
+        }
+        EditOperation::SetStroke { element_id, stroke } => {
+            let paint = paint_from_params(stroke).map_err(|message| {
+                format!("invalid stroke for element '{element_id}': {message}")
+            })?;
+            with_element_style(&mut image.layers, element_id, move |style| {
+                style.stroke = paint;
+            })
+        }
+        EditOperation::SetOpacity {
+            element_id,
+            opacity,
+        } => with_element_style(&mut image.layers, element_id, |style| {
+            style.opacity = *opacity;
+        }),
+        EditOperation::SetTransform {
+            element_id,
+            transform,
+        } => {
+            let matrix = transform.matrix;
+            with_element_style(&mut image.layers, element_id, move |style| {
+                style.transform = Transform(matrix);
+            })
+        }
+        EditOperation::Group {
+            element_ids,
+            group_id,
+        } => {
+            for id in element_ids {
+                if with_element_in_layers(&mut image.layers, id).is_err() {
+                    return Err(format!("element '{id}' not found"));
+                }
+            }
+            let mut children = Vec::with_capacity(element_ids.len());
+            for id in element_ids {
+                let element = remove_element_by_id(&mut image.layers, id)
+                    .ok_or_else(|| format!("element '{id}' disappeared during grouping"))?;
+                children.push(element);
+            }
+            let target = image
+                .layers
+                .first_mut()
+                .ok_or_else(|| "document has no layers".to_string())?;
+            target.elements.push(Element::Group {
+                id: ElementId::new(group_id.clone()),
+                children,
+                style: Style::default(),
+            });
+            Ok(())
+        }
+        EditOperation::Ungroup { group_id } => {
+            for layer in &mut image.layers {
+                if ungroup_in(&mut layer.elements, group_id) {
+                    return Ok(());
+                }
+            }
+            Err(format!("group '{group_id}' not found"))
+        }
+        EditOperation::AddLayer { name } => {
+            image.layers.push(Layer {
+                id: ElementId::generate("layer"),
+                name: name.clone(),
+                visible: true,
+                locked: false,
+                opacity: 1.0,
+                elements: Vec::new(),
+            });
+            Ok(())
+        }
+        EditOperation::RemoveLayer { layer_id } => {
+            let position = image
+                .layers
+                .iter()
+                .position(|layer| layer.id.0 == *layer_id)
+                .ok_or_else(|| format!("layer '{layer_id}' not found"))?;
+            image.layers.remove(position);
+            Ok(())
+        }
+        EditOperation::AddAnimation { .. } => Err(
+            "add_animation is not implemented yet (animation runtime lands with CodeVideo)"
+                .to_string(),
+        ),
+        EditOperation::AddText { .. } => Err(
+            "add_text is not implemented yet (text editing lands with CodeLanguage)".to_string(),
+        ),
+        EditOperation::AddCosineWindow { .. } | EditOperation::AddBandWindow { .. } => {
+            Err("audio windows require an audio document".to_string())
+        }
+    }
+}
+
+fn apply_audio_operations(audio: &mut CodeAudio, operations: &[EditOperation]) -> EditOutcome {
+    let mut outcome = EditOutcome::default();
+    for (index, operation) in operations.iter().enumerate() {
+        let result = match operation {
+            EditOperation::AddCosineWindow { window } => {
+                audio.cosines.push(CosineWindow {
+                    at_seconds: window.at_seconds,
+                    gain_offset_db: window.gain_offset_db,
+                    bins: window
+                        .bins
+                        .iter()
+                        .map(|bin| CosineBin {
+                            index: bin.index,
+                            coefficient: bin.coefficient,
+                        })
+                        .collect(),
+                });
+                Ok(())
+            }
+            EditOperation::AddBandWindow { window } => {
+                audio.bands.push(BandWindow {
+                    at_seconds: window.at_seconds,
+                    gain_db: window.gain_db,
+                    envelope: window
+                        .envelope
+                        .iter()
+                        .map(|bin| BandBin {
+                            index: bin.index,
+                            energy: bin.energy,
+                        })
+                        .collect(),
+                });
+                Ok(())
+            }
+            _ => Err(format!(
+                "{} requires an image-like document (image/video/language)",
+                operation_tag(operation)
+            )),
+        };
+        match result {
+            Ok(()) => outcome.applied += 1,
+            Err(message) => outcome.failures.push(EditFailure {
+                index,
+                operation: operation_tag(operation).to_string(),
+                message,
+            }),
+        }
+    }
+    outcome
+}
+
+fn find_layer_mut<'a>(layers: &'a mut [Layer], layer_id: &str) -> Option<&'a mut Layer> {
+    layers.iter_mut().find(|layer| layer.id.0 == layer_id)
+}
+
+fn element_id(element: &Element) -> &str {
+    match element {
+        Element::Path { id, .. }
+        | Element::Rect { id, .. }
+        | Element::Circle { id, .. }
+        | Element::Ellipse { id, .. }
+        | Element::Polygon { id, .. }
+        | Element::Polyline { id, .. }
+        | Element::Line { id, .. }
+        | Element::Group { id, .. }
+        | Element::Text { id, .. }
+        | Element::TSpan { id, .. }
+        | Element::TextPath { id, .. }
+        | Element::Use { id, .. }
+        | Element::Image { id, .. } => &id.0,
+    }
+}
+
+fn find_element_mut<'a>(elements: &'a mut [Element], id: &str) -> Option<&'a mut Element> {
+    for element in elements {
+        if element_id(element) == id {
+            return Some(element);
+        }
+        if let Element::Group { children, .. } = element {
+            if let Some(found) = find_element_mut(children, id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn remove_element_by_id(layers: &mut [Layer], id: &str) -> Option<Element> {
+    for layer in layers {
+        if let Some(removed) = remove_in_elements(&mut layer.elements, id) {
+            return Some(removed);
+        }
+    }
+    None
+}
+
+fn remove_in_elements(elements: &mut Vec<Element>, id: &str) -> Option<Element> {
+    if let Some(index) = elements
+        .iter()
+        .position(|element| element_id(element) == id)
+    {
+        return Some(elements.remove(index));
+    }
+    for element in elements.iter_mut() {
+        if let Element::Group { children, .. } = element {
+            if let Some(removed) = remove_in_elements(children, id) {
+                return Some(removed);
+            }
+        }
+    }
+    None
+}
+
+fn with_element_in_layers<'a>(
+    layers: &'a mut [Layer],
+    id: &str,
+) -> Result<&'a mut Element, String> {
+    for layer in layers {
+        if let Some(element) = find_element_mut(&mut layer.elements, id) {
+            return Ok(element);
+        }
+    }
+    Err(format!("element '{id}' not found"))
+}
+
+fn with_element_style(
+    layers: &mut [Layer],
+    id: &str,
+    apply: impl FnOnce(&mut Style),
+) -> Result<(), String> {
+    let element = with_element_in_layers(layers, id)?;
+    apply(element_style_mut(element));
+    Ok(())
+}
+
+fn element_style_mut(element: &mut Element) -> &mut Style {
+    match element {
+        Element::Path { style, .. }
+        | Element::Rect { style, .. }
+        | Element::Circle { style, .. }
+        | Element::Ellipse { style, .. }
+        | Element::Polygon { style, .. }
+        | Element::Polyline { style, .. }
+        | Element::Line { style, .. }
+        | Element::Group { style, .. }
+        | Element::Text { style, .. }
+        | Element::TSpan { style, .. }
+        | Element::TextPath { style, .. }
+        | Element::Use { style, .. }
+        | Element::Image { style, .. } => style,
+    }
+}
+
+fn ungroup_in(elements: &mut Vec<Element>, group_id: &str) -> bool {
+    for index in 0..elements.len() {
+        let is_target = matches!(&elements[index], Element::Group { id, .. } if id.0 == group_id);
+        if is_target {
+            let children = match elements.remove(index) {
+                Element::Group { children, .. } => children,
+                _ => unreachable!("checked above"),
+            };
+            for (offset, child) in children.into_iter().enumerate() {
+                elements.insert(index + offset, child);
+            }
+            return true;
+        }
+        if let Element::Group { children, .. } = &mut elements[index] {
+            if ungroup_in(children, group_id) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn style_from_params(params: Option<StyleParams>) -> Style {
+    let mut style = Style::default();
+    if let Some(params) = params {
+        if let Some(fill) = params.fill {
+            if let Ok(paint) = paint_from_params(&fill) {
+                style.fill = paint;
+            }
+        }
+        if let Some(stroke) = params.stroke {
+            if let Ok(paint) = paint_from_params(&stroke) {
+                style.stroke = paint;
+            }
+        }
+        if let Some(stroke_width) = params.stroke_width {
+            style.stroke_width = stroke_width;
+        }
+        if let Some(opacity) = params.opacity {
+            style.opacity = opacity;
+        }
+    }
+    style
+}
+
+fn paint_from_params(params: &PaintParams) -> Result<Paint, String> {
+    match params {
+        PaintParams::Color { color } => crate::parser::parse_color(color)
+            .map(Paint::Color)
+            .map_err(|error| error.to_string()),
+        PaintParams::GradientRef { id } => Ok(Paint::GradientRef(id.clone())),
+        PaintParams::PatternRef { id } => Ok(Paint::PatternRef(id.clone())),
+        PaintParams::None => Ok(Paint::None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::{create_document, CreateDocumentOptions, DocumentKind};
+    use crate::parser::parse_qwen_svg;
+    use crate::serializer::document_to_svg;
 
     #[test]
     fn operations_round_trip_through_json() {
@@ -212,5 +658,299 @@ mod tests {
         .expect("operation should serialize");
         assert_eq!(json["type"], "remove_layer");
         assert_eq!(json["layer_id"], "layer-9");
+    }
+    // ---- apply_operations ----
+
+    fn image_document() -> QwenSvgDocument {
+        create_document(&CreateDocumentOptions {
+            kind: DocumentKind::Image,
+            width: 512,
+            height: 512,
+            ..CreateDocumentOptions::default()
+        })
+    }
+
+    fn add_rect(document: &mut QwenSvgDocument, id: &str) {
+        let image = match document {
+            QwenSvgDocument::Image(image) => image,
+            _ => panic!("expected image document"),
+        };
+        image.layers[0].elements.push(Element::Rect {
+            id: ElementId::new(id),
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 50.0,
+            rx: None,
+            ry: None,
+            style: Style::default(),
+        });
+    }
+
+    #[test]
+    fn set_fill_and_opacity_mutate_element_style() {
+        let mut document = image_document();
+        add_rect(&mut document, "rect-1");
+
+        let outcome = apply_operations(
+            &mut document,
+            &[
+                EditOperation::SetFill {
+                    element_id: "rect-1".to_string(),
+                    fill: PaintParams::Color {
+                        color: "#ff0000".to_string(),
+                    },
+                },
+                EditOperation::SetOpacity {
+                    element_id: "rect-1".to_string(),
+                    opacity: 0.5,
+                },
+            ],
+        );
+
+        assert_eq!(outcome.applied, 2);
+        assert!(outcome.failures.is_empty());
+
+        let svg = document_to_svg(&document);
+        assert!(svg.contains("fill=\"#ff0000\""));
+        assert!(svg.contains("opacity=\"0.5\""));
+    }
+
+    #[test]
+    fn set_transform_writes_matrix() {
+        let mut document = image_document();
+        add_rect(&mut document, "rect-1");
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::SetTransform {
+                element_id: "rect-1".to_string(),
+                transform: TransformParams {
+                    matrix: [1.0, 0.0, 0.0, 1.0, 30.0, 40.0],
+                },
+            }],
+        );
+
+        assert_eq!(outcome.applied, 1);
+        let svg = document_to_svg(&document);
+        assert!(svg.contains("transform=\"matrix(1,0,0,1,30,40)\""));
+    }
+
+    #[test]
+    fn update_path_replaces_path_data() {
+        let mut document = image_document();
+        let image = match &mut document {
+            QwenSvgDocument::Image(image) => image,
+            _ => unreachable!(),
+        };
+        image.layers[0].elements.push(Element::Path {
+            id: ElementId::new("path-1"),
+            data: parse_path_data("M 0 0 L 1 1").expect("path should parse"),
+            style: Style::default(),
+        });
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::UpdatePath {
+                element_id: "path-1".to_string(),
+                path_data: "M 5 5 L 10 10 L 20 10 Z".to_string(),
+            }],
+        );
+
+        assert_eq!(outcome.applied, 1);
+        let svg = document_to_svg(&document);
+        assert!(svg.contains("d=\"M 5 5 L 10 10 L 20 10 Z\""));
+    }
+
+    #[test]
+    fn add_and_remove_path_round_trip() {
+        let mut document = image_document();
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::AddPath {
+                layer_id: "layer-1".to_string(),
+                path_data: "M 0 0 C 10 0 10 10 0 10 Z".to_string(),
+                style: Some(StyleParams {
+                    fill: Some(PaintParams::GradientRef {
+                        id: "grad-1".to_string(),
+                    }),
+                    stroke: None,
+                    stroke_width: Some(2.0),
+                    opacity: None,
+                }),
+            }],
+        );
+        assert_eq!(outcome.applied, 1);
+
+        let svg = document_to_svg(&document);
+        assert!(svg.contains("url(#grad-1)"));
+        assert!(svg.contains("stroke-width=\"2\""));
+
+        let reparsed = parse_qwen_svg(&svg).expect("edited SVG should parse");
+        let image = match &reparsed {
+            QwenSvgDocument::Image(image) => image,
+            _ => panic!("expected image document"),
+        };
+        assert_eq!(image.layers[0].elements.len(), 1);
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::RemovePath {
+                element_id: element_id(&image.layers[0].elements[0]).to_string(),
+            }],
+        );
+        assert_eq!(outcome.applied, 1);
+        let image = match &document {
+            QwenSvgDocument::Image(image) => image,
+            _ => unreachable!(),
+        };
+        assert!(image.layers[0].elements.is_empty());
+    }
+
+    #[test]
+    fn group_and_ungroup_round_trip() {
+        let mut document = image_document();
+        add_rect(&mut document, "rect-1");
+        add_rect(&mut document, "rect-2");
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::Group {
+                element_ids: vec!["rect-1".to_string(), "rect-2".to_string()],
+                group_id: "group-1".to_string(),
+            }],
+        );
+        assert_eq!(outcome.applied, 1);
+
+        {
+            let image = match &document {
+                QwenSvgDocument::Image(image) => image,
+                _ => unreachable!(),
+            };
+            assert_eq!(image.layers[0].elements.len(), 1);
+            assert!(matches!(
+                &image.layers[0].elements[0],
+                Element::Group { children, .. } if children.len() == 2
+            ));
+        }
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::Ungroup {
+                group_id: "group-1".to_string(),
+            }],
+        );
+        assert_eq!(outcome.applied, 1);
+
+        let image = match &document {
+            QwenSvgDocument::Image(image) => image,
+            _ => unreachable!(),
+        };
+        assert_eq!(image.layers[0].elements.len(), 2);
+    }
+
+    #[test]
+    fn add_and_remove_layer() {
+        let mut document = image_document();
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::AddLayer {
+                name: "Background".to_string(),
+            }],
+        );
+        assert_eq!(outcome.applied, 1);
+
+        let layer_id = match &document {
+            QwenSvgDocument::Image(image) => image.layers[1].id.0.clone(),
+            _ => unreachable!(),
+        };
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::RemoveLayer {
+                layer_id: layer_id.clone(),
+            }],
+        );
+        assert_eq!(outcome.applied, 1);
+
+        let image = match &document {
+            QwenSvgDocument::Image(image) => image,
+            _ => unreachable!(),
+        };
+        assert_eq!(image.layers.len(), 1);
+    }
+
+    #[test]
+    fn failures_report_missing_elements_without_aborting_batch() {
+        let mut document = image_document();
+        add_rect(&mut document, "rect-1");
+
+        let outcome = apply_operations(
+            &mut document,
+            &[
+                EditOperation::SetOpacity {
+                    element_id: "missing".to_string(),
+                    opacity: 0.5,
+                },
+                EditOperation::SetOpacity {
+                    element_id: "rect-1".to_string(),
+                    opacity: 0.25,
+                },
+                EditOperation::UpdatePath {
+                    element_id: "rect-1".to_string(),
+                    path_data: "M 0 0".to_string(),
+                },
+            ],
+        );
+
+        assert_eq!(outcome.applied, 1);
+        assert_eq!(outcome.failures.len(), 2);
+        assert_eq!(outcome.failures[0].index, 0);
+        assert_eq!(outcome.failures[0].operation, "set_opacity");
+        assert!(outcome.failures[0].message.contains("not found"));
+        assert_eq!(outcome.failures[1].index, 2);
+        assert!(outcome.failures[1].message.contains("is not a path"));
+    }
+
+    #[test]
+    fn audio_documents_accept_window_operations_only() {
+        let mut document = create_document(&CreateDocumentOptions {
+            kind: DocumentKind::Audio,
+            ..CreateDocumentOptions::default()
+        });
+
+        let outcome = apply_operations(
+            &mut document,
+            &[
+                EditOperation::AddCosineWindow {
+                    window: CosineWindowParams {
+                        at_seconds: 0.5,
+                        gain_offset_db: -3.0,
+                        bins: vec![CosineBinParams {
+                            index: 4,
+                            coefficient: 1200,
+                        }],
+                    },
+                },
+                EditOperation::SetOpacity {
+                    element_id: "rect-1".to_string(),
+                    opacity: 0.5,
+                },
+            ],
+        );
+
+        assert_eq!(outcome.applied, 1);
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(outcome.failures[0].message.contains("image-like document"));
+
+        match &document {
+            QwenSvgDocument::Audio(audio) => {
+                assert_eq!(audio.cosines.len(), 1);
+                assert_eq!(audio.cosines[0].bins[0].coefficient, 1200);
+            }
+            _ => panic!("expected audio document"),
+        }
     }
 }

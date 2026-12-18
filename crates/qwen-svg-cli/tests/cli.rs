@@ -117,3 +117,58 @@ fn render_rejects_unimplemented_formats_without_writing_output() {
     assert!(!output.exists(), "no placeholder file should be written");
     assert!(String::from_utf8_lossy(&render.stderr).contains("not implemented yet"));
 }
+
+#[test]
+fn edit_applies_operations_and_reports_failures() {
+    let directory = tempfile::tempdir().expect("temporary directory should be created");
+    let svg = directory.path().join("image.svg");
+
+    let create = Command::new(env!("CARGO_BIN_EXE_qwen-svg"))
+        .args(["create", "image", "--output"])
+        .arg(&svg)
+        .output()
+        .expect("qwen-svg should execute");
+    assert!(create.status.success());
+
+    let edit = Command::new(env!("CARGO_BIN_EXE_qwen-svg"))
+        .args(["edit"])
+        .arg(&svg)
+        .args([
+            "--ops-json",
+            r#"[{"type":"add_layer","name":"Extra"},{"type":"set_opacity","element_id":"missing","opacity":0.5}]"#,
+        ])
+        .output()
+        .expect("qwen-svg should execute");
+
+    // A operação válida é aplicada e gravada; a inválida é reportada com exit != 0.
+    assert!(!edit.status.success(), "failed ops should set exit code");
+    let stdout = String::from_utf8_lossy(&edit.stdout);
+    assert!(stdout.contains("Applied 1/2"));
+    assert!(stdout.contains("set_opacity"));
+    assert!(stdout.contains("not found"));
+
+    let edited = std::fs::read_to_string(&svg).expect("edited SVG should exist");
+    assert!(edited.contains("data-qwen-layer-name=\"Extra\""));
+}
+
+#[test]
+fn edit_requires_operations() {
+    let directory = tempfile::tempdir().expect("temporary directory should be created");
+    let svg = directory.path().join("image.svg");
+
+    let create = Command::new(env!("CARGO_BIN_EXE_qwen-svg"))
+        .args(["create", "image", "--output"])
+        .arg(&svg)
+        .output()
+        .expect("qwen-svg should execute");
+    assert!(create.status.success());
+
+    let edit = Command::new(env!("CARGO_BIN_EXE_qwen-svg"))
+        .args(["edit"])
+        .arg(&svg)
+        .output()
+        .expect("qwen-svg should execute");
+
+    assert!(!edit.status.success());
+    assert!(String::from_utf8_lossy(&edit.stderr).contains("no edit operations specified"));
+}

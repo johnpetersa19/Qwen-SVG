@@ -4,7 +4,11 @@ use std::path::PathBuf;
 
 use clap::Args;
 use color_eyre::{eyre::bail, Result};
-use qwen_svg_core::{edit::EditOperation, parse_qwen_svg};
+use qwen_svg_core::{
+    document_to_svg,
+    edit::{apply_operations, EditOperation},
+    parse_qwen_svg,
+};
 use tracing::info;
 
 use crate::output::OutputFormat;
@@ -28,8 +32,8 @@ pub struct EditArgs {
     pub ops_file: Option<PathBuf>,
 }
 
-/// Parses, validates, and (once implemented) edits a Qwen-SVG document.
-pub fn edit_command(args: EditArgs, _output_format: OutputFormat) -> Result<()> {
+/// Parses, edits, and serializes a Qwen-SVG document.
+pub fn edit_command(args: EditArgs, output_format: OutputFormat) -> Result<()> {
     info!("Editing: {}", args.input.display());
 
     let operations: Vec<EditOperation> = if let Some(json) = &args.ops_json {
@@ -46,11 +50,66 @@ pub fn edit_command(args: EditArgs, _output_format: OutputFormat) -> Result<()> 
         ));
     };
 
-    let _svg_content = std::fs::read_to_string(&args.input)?;
-    let _document = parse_qwen_svg(&_svg_content)?;
-    info!("Parsed {} edit operation(s)", operations.len());
+    let svg_content = std::fs::read_to_string(&args.input)?;
+    let mut document = parse_qwen_svg(&svg_content)?;
+    let outcome = apply_operations(&mut document, &operations);
 
-    bail!(
-        "edit operations (--ops-json/--ops-file) are not implemented yet; use qwen-svg create to generate new documents"
-    )
+    let output_path = args.output.clone().unwrap_or_else(|| args.input.clone());
+    if outcome.applied > 0 {
+        std::fs::write(&output_path, document_to_svg(&document))?;
+    }
+
+    let failures: Vec<_> = outcome
+        .failures
+        .iter()
+        .map(|failure| {
+            serde_json::json!({
+                "index": failure.index,
+                "operation": failure.operation,
+                "message": failure.message,
+            })
+        })
+        .collect();
+    let success = outcome.failures.is_empty();
+
+    match output_format {
+        OutputFormat::Text => {
+            println!(
+                "Applied {}/{} operations to {}",
+                outcome.applied,
+                operations.len(),
+                output_path.display()
+            );
+            for failure in &outcome.failures {
+                println!(
+                    "  failed [{}] {}: {}",
+                    failure.index, failure.operation, failure.message
+                );
+            }
+        }
+        OutputFormat::Json | OutputFormat::Yaml => {
+            let result = serde_json::json!({
+                "file": output_path,
+                "applied": outcome.applied,
+                "total": operations.len(),
+                "failures": failures,
+                "success": success,
+            });
+            if output_format == OutputFormat::Json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("{}", serde_yaml::to_string(&result)?);
+            }
+        }
+    }
+
+    if !success {
+        bail!(
+            "{} of {} operation(s) failed",
+            outcome.failures.len(),
+            operations.len()
+        );
+    }
+
+    Ok(())
 }
