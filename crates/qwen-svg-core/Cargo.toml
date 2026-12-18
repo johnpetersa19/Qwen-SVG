@@ -1,0 +1,22 @@
+[package]
+name = "qwen-svg-core"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+description = "Core types and SVG parsing for Qwen-SVG"
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true }
+ts-rs = { workspace = true }
+schemars = { workspace = true }
+roxmltree = "0.12"
+quick-xml = { workspace = true, features = ["serialize"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+proptest = { workspace = true }
+insta = { workspace = true }
+image = { workspace = true }

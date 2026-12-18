@@ -1,0 +1,14 @@
+[package]
+name = "qwen-svg-gtk"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+description = "GTK4 GUI application for Qwen-SVG"
+
+[dependencies]
+gettext-rs = { version = "0.7", features = ["gettext-system"] }
+gtk = { version = "0.9", package = "gtk4", features = ["gnome_47"] }
+adw = { package = "libadwaita", version = "0.7", features = ["v1_6"] }
+dirs = "5.0"
