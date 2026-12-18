@@ -14,16 +14,17 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 | Métrica | Valor |
 |---------|-------|
 | Crates no workspace | 4 (`qwen-svg-core`, `qwen-svg-cli`, `qwen-svg-mcp`, `qwen-svg-gtk`) |
-| Arquivos Rust | 26 |
-| Linhas de código Rust | 8 076 |
-| Maior arquivo | `crates/qwen-svg-core/src/svg_parser.rs` (3 768 linhas) |
-| Bindings TypeScript | 72 arquivos `.ts` em `crates/qwen-svg-core/bindings/` |
-| Testes totais | 95 (72 unit + 18 integration + 3 MCP + 2 CLI e2e) |
+| Arquivos Rust | 43 |
+| Linhas de código Rust | 8 265 |
+| Maior arquivo | `crates/qwen-svg-core/src/serializer/common.rs` (482 linhas) — `svg_parser.rs` (3 768) foi modularizado na Pré-Fase 3 |
+| Bindings TypeScript | 82 arquivos `.ts` em `crates/qwen-svg-core/bindings/` |
+| Testes totais | 107 (84 unit + 18 integration + 3 MCP + 2 CLI e2e) |
 | `cargo fmt --check` | ✅ passa |
 | `cargo check --workspace --all-targets` | ✅ passa |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✅ passa |
-| `cargo test --workspace --all-targets` | ✅ 95 passed |
-| Último commit | `9d4ceec` (branch `rust-cli`) |
+| `cargo test --workspace --all-targets` | ✅ 107 passed |
+| CI | ✅ `.github/workflows/ci.yml` (jobs core/cli/mcp e GTK4 separados) |
+| Último commit | `cbda785` (branch `rust-cli`) |
 
 ### O que **já está implementado** (Fase 1 completa + Fase 2 bugs corrigidos + parte da Fase 6)
 
@@ -37,8 +38,10 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 - ✅ Metadados por modalidade + `ElementId` tipado (geração lazy no parser)
 - ✅ Metadados completos de imagem/vídeo/linguagem/áudio (title, description, creator, created, modified, artist, duration, channels, bit_depth, primary_language, languages, has_calligraphy)
 - ✅ `CodeVideo` (animations, keyframes, timeline, metadata), `CodeLanguage` (text_elements, glyph_paths, font_faces, metadata) e `CodeAudio` (metadata, script) preservados no round-trip
-- ✅ Parser SVG → AST (`parse_qwen_svg`) usando `roxmltree` 0.12
+- ✅ Parser SVG → AST (`parse_qwen_svg`) usando `roxmltree` 0.21 (atualizado na Pré-Fase 3)
 - ✅ Serializer AST → SVG (`document_to_svg`) usando `quick-xml` 0.31
+- ✅ **Pré-Fase 3 concluída**: `svg_parser.rs` (3 768 linhas) dividido em `parser/` (9 módulos: mod, lengths, defs, transform, style, elements, text, audio, paths) e `serializer/` (7 módulos: mod, common, defs, video, language, audio, multimodal) + `impls.rs`, com API pública preservada
+- ✅ **Contrato de edição unificado** (`core/src/edit.rs`): `EditOperation` + `StyleParams`/`PaintParams`/`TransformParams`/`AnimationParams`/`TextParams`/`CosineWindowParams`/`BandWindowParams` com serde + JsonSchema + TS — CLI (`--ops-json`/`--ops-file`) e MCP (`edit_svg`) compartilham o mesmo tipo
 - ✅ Marcadores de modalidade (`data-qwen-code-*`) preservados no round-trip
 - ✅ **Layers marcadas** (`data-qwen-layer="true"`) com name/locked/visible preservados; layers invisíveis (`display="none"`) preservadas, com precedência style > atributo
 - ✅ Criação normalizada de documentos (`create_document`, `CreateDocumentOptions`, `DocumentKind`)
@@ -57,7 +60,7 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 - ✅ Arquitetura modular: `main.rs` só faz parsing/dispatch; cada comando em `src/commands/`
 - ✅ Comandos implementados:
   - `create` — image/video/text/audio/multimodal com metadados (**aceita `--language`**)
-  - `edit` — **exige operações (`--op`/`--ops-file`), não sobrescreve sem elas**; execução real é stub `bail!("not implemented yet")`
+  - `edit` — **exige operações (`--ops-json`/`--ops-file`), não sobrescreve sem elas**; usa o `EditOperation` unificado do core; execução real é stub `bail!("not implemented yet")`
   - `validate` — valida 1+ arquivos, relatório JSON/YAML/texto, **`--strict` funcional, exit code ≠0 se inválido, captura erro de I/O por arquivo, imprime warnings**
   - `render` — **stub explícito sem stdout poluído e sem gravar placeholder**
   - `extract` — stub explícito (`bail!("not implemented yet")`)
@@ -89,21 +92,23 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 
 ## 🧱 Pré-Fase 3 (obrigatória, antes de `edit`/`render` reais)
 
+> ✅ **CONCLUÍDA em `cbda785`** — todos os 5 itens abaixo implementados e validados (107 testes, fmt/clippy limpos).
+
 Antes de entregar a Fase 3, três itens devem entrar como pré-requisito — eles eliminam refatoração dolorosa depois:
 
 | # | Item | Por quê | Arquivos afetados |
 |---|------|--------|-------------------|
-| 3.1-Pré | **CI mínimo** (`.github/workflows/ci.yml`) — job separado para GTK4 vs. core/cli/mcp, rodando `fmt`, `clippy`, `test` a cada push/PR | Protege os 95+ testes desde agora, sem depender da Fase 9 | `.github/workflows/ci.yml` (criar) |
-| 3.2-Pré | **Modularizar `svg_parser.rs` (3 768 linhas) + atualizar `roxmltree` 0.12 → 0.21** antes de mexer na AST | Evita 5 módulos novos (`edit.rs`, `render.rs`, `video.rs`...) em cima de um monolito | `core/src/parser/*`, `core/src/serializer/*` (criar), `svg_parser.rs` (remover/compat), `Cargo.toml` (`roxmltree = "0.21"`) |
-| 3.3-Pré | **Unificar `EditOperation` no `qwen-svg-core`** (`core/src/edit.rs`) com `Serialize/Deserialize/JsonSchema/TS` | Hoje a CLI tem um `ValueEnum` sem payload e o MCP tem outro `EditOperation` estruturado — divergência de contrato | `core/src/edit.rs` (criar), `cli/commands/edit.rs`, `mcp/tools.rs`, `mcp/server.rs`, `cli/commands/mcp.rs` |
-| 3.4-Pré | **Trim de features tokio**: `full` → `rt-multi-thread, macros, fs, io-std, signal, net` (ou subset) | Reduz tempo de compilação e tamanho do binário | `Cargo.toml` (workspace), `crates/*/Cargo.toml` |
-| 3.5-Pré | **MCP incremental por fase** (ver Fase 7) | Produto utilizável por Claude/Cursor já na Semana 3 | `mcp/tools.rs`, `mcp/server.rs`, `mcp/main.rs`, `cli/commands/mcp.rs` |
+| 3.1-Pré | ✅ **CI mínimo** (`.github/workflows/ci.yml`) — job separado para GTK4 vs. core/cli/mcp, rodando `fmt`, `clippy`, `test` a cada push/PR | Protege os 107 testes desde agora, sem depender da Fase 9 | `.github/workflows/ci.yml` ✅ criado |
+| 3.2-Pré | ✅ **Modularizar `svg_parser.rs` (3 768 linhas) + atualizar `roxmltree` 0.12 → 0.21.3** antes de mexer na AST | Evita 5 módulos novos (`edit.rs`, `render.rs`, `video.rs`...) em cima de um monolito | `core/src/parser/*` (9 módulos), `core/src/serializer/*` (7 módulos), `impls.rs`; `svg_parser.rs` removido; API pública preservada |
+| 3.3-Pré | ✅ **Unificar `EditOperation` no `qwen-svg-core`** (`core/src/edit.rs`) com `Serialize/Deserialize/JsonSchema/TS` | CLI e MCP compartilham exatamente o mesmo contrato | `core/src/edit.rs` ✅ criado; `cli/commands/edit.rs` usa `--ops-json`/`--ops-file`; `mcp/tools.rs` re-exporta do core |
+| 3.4-Pré | ✅ **Trim de features tokio**: `full` → `macros, rt-multi-thread, fs, io-std, io-util, signal, sync, time` | Reduz tempo de compilação e tamanho do binário | `Cargo.toml` (workspace) |
+| 3.5-Pré | **MCP incremental por fase** (ver Fase 7) — `edit_svg`+`render_svg`+sandbox+`e2e stdio` no fim da Fase 3 | Produto utilizável por Claude/Cursor já na Semana 3 | `mcp/tools.rs`, `mcp/server.rs`, `mcp/main.rs`, `cli/commands/mcp.rs` |
 
-**Tasks pré-Fase 3:**
-- 3.1-Pré: criar `.github/workflows/ci.yml` com 2 jobs (`core-cli-mcp` sem GTK; `gtk4` com deps do sistema), 1 a cada push/PR, parametrize por runner ubuntu-latest/macos-latest/windows-latest.
-- 3.2-Pré: dividir `svg_parser.rs` em `core/src/parser/` (módulos por elemento/defs/style/path/transform/layers) e `core/src/serializer/` (escrita + `write_defs` etc.), **mantendo API pública** (`parse_qwen_svg`, `document_to_svg`, `parse_path_data`, `path_data_to_string`) para não quebrar consumidores; atualizar `roxmltree` para 0.21 e ajustar a API (`Attribute::position` removido, `Node::attribute` case-insensitive, etc.). Validar os 95 testes.
-- 3.3-Pré: mover `EditOperation` para `qwen-svg-core/src/edit.rs` com `Serialize/Deserialize/TS/JsonSchema` (mesmo shape do enum do MCP em `tools.rs`), usar o mesmo tipo em `--ops-file`/`--ops-json` (CLI) e `edit_svg` (MCP). Remover `ValueEnum` local da CLI ou mapear `--op` para o enum do core com payloads opcionais.
-- 3.4-Pré: substituir `features = ["full", "tracing"]` por feature sets enxutas; confirmar que `cargo check --workspace --all-targets` passa.
+**Tasks pré-Fase 3 (estado real):**
+- 3.1-Pré: ✅ `.github/workflows/ci.yml` criado com 2 jobs (`core-cli-mcp` sem GTK; `gtk` com `libgtk-4-dev`/`libadwaita-1-dev`), fmt + clippy + test a cada push/PR.
+- 3.2-Pré: ✅ `svg_parser.rs` dividido em `core/src/parser/` (mod, lengths, defs, transform, style, elements, text, audio, paths) e `core/src/serializer/` (mod, common, defs, video, language, audio, multimodal) + `impls.rs`, **mantendo API pública** (`parse_qwen_svg`, `document_to_svg`, `parse_path_data`, `path_data_to_string`, `ParseError`, `Result`); `roxmltree` 0.12 → 0.21.3 sem mudanças de código (90 testes do core passaram de primeira).
+- 3.3-Pré: ✅ `EditOperation` + 9 structs de payload em `core/src/edit.rs` (serde `tag="type"` snake_case + JsonSchema + TS); `mcp/tools.rs` re-exporta do core; CLI trocou o `ValueEnum` local por `--ops-json`/`--ops-file` parseando `Vec<EditOperation>` do core. 2 testes de round-trip JSON no core.
+- 3.4-Pré: ✅ tokio `full`/`tracing` → `macros, rt-multi-thread, fs, io-std, io-util, signal, sync, time`; `cargo check --workspace --all-targets` passa.
 
 ---
 
@@ -121,15 +126,26 @@ qwen-svg/
 ├── .gitignore
 ├── README.md
 ├── ROTEIRO_CLI_TOOL_RUST.md
+├── .github/workflows/ci.yml           # CI: jobs core/cli/mcp e GTK4 separados
 └── crates/
     ├── qwen-svg-core/
     │   ├── Cargo.toml
-    │   ├── bindings/                  # 72 tipos TypeScript exportados via ts-rs
+    │   ├── bindings/                  # 82 tipos TypeScript exportados via ts-rs
     │   ├── assets/audio_decoder.js    # Decoder Web Audio
     │   ├── src/lib.rs                 # Re-exports públicos
     │   ├── src/types.rs               # Tipos multimodais (1 225 linhas)
     │   ├── src/document.rs            # create_document, CreateDocumentOptions, DocumentKind (173)
-    │   ├── src/svg_parser.rs          # Parser + serializer + path data (3 768)
+    │   ├── src/edit.rs                # EditOperation unificado CLI+MCP (216)
+    │   ├── src/impls.rs               # impls inerentes (QwenSvgDocument, CodeAudio) (28)
+    │   ├── src/parser/                # Parse SVG -> AST (ex-svg_parser.rs)
+    │   │   ├── mod.rs               (437 — ParseError, parse_qwen_svg, parsers por modalidade)
+    │   │   ├── lengths.rs           (176) ├── defs.rs (373) ├── transform.rs (107)
+    │   │   ├── style.rs             (136) ├── elements.rs (475) ├── text.rs (262)
+    │   │   ├── audio.rs             (63)  └── paths.rs (397 — PathScanner, parse_path_data)
+    │   ├── src/serializer/            # AST -> SVG (ex-svg_parser.rs)
+    │   │   ├── mod.rs               (42 — document_to_svg)
+    │   │   ├── common.rs            (482) ├── defs.rs (334) ├── video.rs (222)
+    │   │   ├── language.rs          (258) ├── audio.rs (83) └── multimodal.rs (44)
     │   ├── src/validation.rs          # ValidationReport, validate_document (370)
     │   └── tests/svg_parser.rs        # 18 testes de integração (857)
     ├── qwen-svg-cli/
@@ -191,7 +207,7 @@ clap = { version = "4.5", features = ["derive", "env", "string", "wrap_help"] }
 clap_complete = "4.5"
 color-eyre = "0.6"
 
-tokio = { version = "1.38", features = ["full", "tracing"] }   # ⚠️ pendente: trocar por subset enxuto (Pré-Fase 3)
+tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "fs", "io-std", "io-util", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 rmcp = { version = "0.2", features = ["transport-io"] }
@@ -203,7 +219,7 @@ tempfile = "3.8"
 ```
 
 **Dependências específicas por crate (estado real):**
-- `qwen-svg-core`: `roxmltree = "0.12"` (⚠️ pendente: 0.21+), `thiserror`, `serde`, `ts-rs`, `schemars`, `quick-xml`; dev: `serde_json`, `proptest`, `insta`, `image`.
+- `qwen-svg-core`: `roxmltree = "0.21"`, `thiserror`, `serde`, `ts-rs`, `schemars`, `quick-xml`; dev: `serde_json`, `proptest`, `insta`, `image`.
 - `qwen-svg-cli`: `qwen-svg-core`, `qwen-svg-mcp`, `clap`, `clap_complete`, `color-eyre`, `serde`, `serde_json`, **`serde_yaml = "0.9"`** (⚠️ pendente: trocar), `tokio`, `tracing`, `tracing-subscriber`; dev: `tempfile`.
 - `qwen-svg-mcp`: `qwen-svg-core`, `anyhow`, `serde`, `serde_json`, `schemars = "0.8"`, `tokio`, `tracing`, `tracing-subscriber`, `rmcp`; dev: `tempfile`.
 - `qwen-svg-gtk`: **`gettext-rs 0.7`**, **`gtk 0.9`** (package `gtk4`, `gnome_47`), **`adw 0.7`** (libadwaita, `v1_6`), **`dirs 5.0`**. ❌ **Sem `qwen-svg-core`** — pendência real.
@@ -625,11 +641,11 @@ impl CodeImage {
 
 | Item | Situação atual | Ação pendente | Arquivos afetados |
 |------|----------------|---------------|-------------------|
-| ✅ **CI mínimo** | Sem CI | **Pré-Fase 3** | `.github/workflows/ci.yml` |
-| ✅ **Modularizar svg_parser.rs** | 3 768 linhas | **Pré-Fase 3** | `core/src/parser/*`, `core/src/serializer/*`, `core/src/lib.rs` |
-| ✅ **Unificar EditOperation** | CLI sem payload + MCP com payload | **Pré-Fase 3** | `core/src/edit.rs`, `cli/commands/edit.rs`, `mcp/tools.rs` |
-| ✅ **Trim de features tokio** | `full` | **Pré-Fase 3** | `Cargo.toml` |
-| Atualizar `roxmltree` | `0.12` | **Pré-Fase 3** (0.21) | `core/Cargo.toml`, parser |
+| ✅ **CI mínimo** | `.github/workflows/ci.yml` criado (jobs core/cli/mcp + gtk) | **Pré-Fase 3 concluída** | — |
+| ✅ **Modularizar svg_parser.rs** | `parser/` (9 módulos) + `serializer/` (7 módulos) + `impls.rs` | **Pré-Fase 3 concluída** | — |
+| ✅ **Unificar EditOperation** | `core/src/edit.rs` compartilhado por CLI e MCP | **Pré-Fase 3 concluída** | — |
+| ✅ **Trim de features tokio** | subset enxuto no workspace | **Pré-Fase 3 concluída** | — |
+| ✅ **Atualizar `roxmltree`** | `0.21.3` | **Pré-Fase 3 concluída** | — |
 | Substituir `serde_yaml` | `0.9` sem manutenção | Trocar por `serde_yml`/`serde_norway` ou serializar YAML no módulo `output.rs` | `cli/Cargo.toml`, `cli/src/commands/create.rs`, `cli/src/commands/validate.rs`, `cli/src/output.rs` |
 | Renomear boilerplate GTK | `org.gnome.Example` em todo o app/data | Escolher App ID definitivo (ex.: `io.github.johnpetersa19.QwenSvg`), atualizar po/POTFILES.in | `meson.build`, `data/*`, `po/POTFILES.in`, `crates/qwen-svg-gtk/src/*`, `org.gnome.Example.json` |
 | GTK usa core | ❌ | Adicionar `qwen-svg-core` ao `crates/qwen-svg-gtk/Cargo.toml` e chamá-lo no `window.rs` (ou documentar que o core é só CLI/MCP) | `crates/qwen-svg-gtk/Cargo.toml`, `application.rs`, `window.rs` |
@@ -657,11 +673,11 @@ tempfile = "3.8"
 
 | Tipo | Quantidade | Status |
 |------|------------|--------|
-| Unit tests (core types/parser/validation) | 72 | ✅ |
+| Unit tests (core types/parser/validation/edit contract) | 84 | ✅ inclui 2 testes de round-trip JSON do `EditOperation` + 10 exports TS |
 | Integration tests (parser) | 18 | ✅ round-trip, modality, path data, validation |
 | MCP unit tests | 3 | ✅ create, validate, schema |
 | CLI e2e tests | 2 | ✅ create+validate, JSON output |
-| **Total** | **95** | ✅ **todos passam** |
+| **Total** | **107** | ✅ **todos passam** |
 
 **Faltando:**
 - [ ] Snapshot tests (`insta`) para SVG output (crate declarado, ainda não usado)
@@ -689,7 +705,7 @@ tempfile = "3.8"
 | Semana | Foco | Entregável Mínimo Viável |
 |--------|------|--------------------------|
 | 1-2 | **Fases 1 e 2** | ✅ **CONCLUÍDAS** — Core + Parser + CLI + MCP stdio + 17 bugs + 95 testes |
-| 3 | **Pré-Fase 3** | CI mínimo; modularização/roxmltree 0.21; unify EditOperation; trim tokio; MCP incremental (fim Fase 3) |
+| 3 | **Pré-Fase 3** | ✅ **CONCLUÍDA** — CI, modularização, roxmltree 0.21.3, EditOperation unificado, trim tokio (107 testes) |
 | 4 | **Fase 3** | `edit` real + `render` PNG (`kurbo`+`flo_curves`/`i_overlay` + `resvg`+`tiny-skia`) |
 | 5 | **Fase 4** | `CodeVideo` runtime SMIL/keyframes + MP4/WebM (pipe `ffmpeg` do sistema) + GIF |
 | 6 | **Fase 5** | `CodeLanguage` layout (`parley`/`fontdb`) + caligrafia ink (`ttf-parser`/`kurbo`) |
@@ -701,7 +717,7 @@ tempfile = "3.8"
 
 ## 🎁 Próximos Passos Imediatos (prioridade)
 
-1. **Pré-Fase 3** — CI mínimo + modularizar `svg_parser.rs` + atualizar `roxmltree` 0.12→0.21 + unificar `EditOperation` no core + trim tokio → validar 95+ testes.
+1. ~~**Pré-Fase 3**~~ ✅ **CONCLUÍDA** (`cbda785`) — CI mínimo, `svg_parser.rs` modularizado, `roxmltree` 0.21.3, `EditOperation` unificado no core, tokio enxuto (107 testes).
 2. **`edit` real** — criar `core/src/edit.rs` implementando as ops com `kurbo`+`flo_curves`/`i_overlay` e ligar ao `cli/commands/edit.rs` (enum unificado).
 3. **`render` PNG** — criar `core/src/render.rs` com `resvg` + `tiny-skia` e substituir o stub em `cli/commands/render.rs`.
 4. **MCP Fase 3** — `edit_svg` + `render_svg` (PNG) + sandbox `--root` + teste e2e stdio → produto utilizável (Claude Desktop / Cursor) em Semana 3.
@@ -710,4 +726,4 @@ tempfile = "3.8"
 ---
 
 *Última auditoria: 18/12/2026*
-*Versão: 4.0 — Pré-Fase 3 + arquitetura corrigida (kurbo/flo_curves/i_overlay, pipe ffmpeg, rustdct/rustfft, MCP incremental)*
+*Versão: 4.1 — Pré-Fase 3 concluída (CI, parser/serializer modularizados, roxmltree 0.21.3, EditOperation unificado, tokio enxuto; 107 testes)*
