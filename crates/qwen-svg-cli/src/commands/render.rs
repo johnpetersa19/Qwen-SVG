@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
-use color_eyre::Result;
+use color_eyre::{eyre::bail, Result};
 use qwen_svg_core::parse_qwen_svg;
 use tracing::info;
 
@@ -122,7 +122,7 @@ pub struct RenderArgs {
 }
 
 /// Validates and renders a Qwen-SVG document.
-pub fn render_command(args: RenderArgs, output_format: OutputFormat) -> Result<()> {
+pub fn render_command(args: RenderArgs, _output_format: OutputFormat) -> Result<()> {
     info!(
         "Rendering: {} -> {}",
         args.input.display(),
@@ -132,38 +132,9 @@ pub fn render_command(args: RenderArgs, output_format: OutputFormat) -> Result<(
     let svg_content = std::fs::read_to_string(&args.input)?;
     parse_qwen_svg(&svg_content)?;
 
-    match args.format {
-        RenderFormat::Png | RenderFormat::Jpg | RenderFormat::Webp => {
-            println!("Would render to {} using resvg", args.format);
-        }
-        RenderFormat::Mp4 | RenderFormat::Webm | RenderFormat::Gif => {
-            println!("Would render video to {} using ffmpeg", args.format);
-        }
-        RenderFormat::Mp3 | RenderFormat::Wav | RenderFormat::Flac | RenderFormat::Ogg => {
-            println!("Would render audio to {} using symphonia", args.format);
-        }
-    }
-
-    // TODO: Replace this placeholder with the selected rendering backend.
-    std::fs::write(&args.output, format!("# Placeholder for {}\n", args.format))?;
-
-    match output_format {
-        OutputFormat::Text => println!("Rendered: {}", args.output.display()),
-        OutputFormat::Json => {
-            let result = serde_json::json!({
-                "output": args.output,
-                "format": args.format.to_string(),
-            });
-            println!("{}", serde_json::to_string_pretty(&result)?);
-        }
-        OutputFormat::Yaml => {
-            let result = serde_json::json!({
-                "output": args.output,
-                "format": args.format.to_string(),
-            });
-            println!("{}", serde_yaml::to_string(&result)?);
-        }
-    }
-
-    Ok(())
+    bail!(
+        "rendering {} to {} is not implemented yet",
+        args.format,
+        args.output.display()
+    )
 }

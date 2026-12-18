@@ -21,6 +21,17 @@ pub enum ComposeMode {
     Timeline,
 }
 
+impl ComposeMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Overlay => "overlay",
+            Self::Sequence => "sequence",
+            Self::Grid => "grid",
+            Self::Timeline => "timeline",
+        }
+    }
+}
+
 /// Arguments accepted by `qwen-svg compose`.
 #[derive(Debug, Args)]
 pub struct ComposeArgs {
@@ -44,8 +55,8 @@ pub fn compose_command(args: ComposeArgs, output_format: OutputFormat) -> Result
     match output_format {
         OutputFormat::Text => {
             println!(
-                "Would compose {:?} mode -> {}",
-                args.mode,
+                "Would compose {} mode -> {}",
+                args.mode.as_str(),
                 args.output.display()
             )
         }
@@ -53,7 +64,7 @@ pub fn compose_command(args: ComposeArgs, output_format: OutputFormat) -> Result
             let result = serde_json::json!({
                 "inputs": args.inputs,
                 "output": args.output,
-                "mode": format!("{:?}", args.mode),
+                "mode": args.mode.as_str(),
             });
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
@@ -61,7 +72,7 @@ pub fn compose_command(args: ComposeArgs, output_format: OutputFormat) -> Result
             let result = serde_json::json!({
                 "inputs": args.inputs,
                 "output": args.output,
-                "mode": format!("{:?}", args.mode),
+                "mode": args.mode.as_str(),
             });
             println!("{}", serde_yaml::to_string(&result)?);
         }

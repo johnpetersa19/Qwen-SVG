@@ -87,6 +87,15 @@ pub struct EditArgs {
 pub fn edit_command(args: EditArgs, output_format: OutputFormat) -> Result<()> {
     info!("Editing: {}", args.input.display());
 
+    if args.op.is_empty() && args.ops_file.is_none() {
+        return Err(color_eyre::eyre::eyre!(
+            "no edit operations specified; pass --op or --ops-file"
+        ));
+    }
+    if let Some(path) = &args.ops_file {
+        std::fs::read_to_string(path)?;
+    }
+
     let svg_content = std::fs::read_to_string(&args.input)?;
     let document = parse_qwen_svg(&svg_content)?;
 

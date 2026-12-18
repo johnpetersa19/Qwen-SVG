@@ -6,6 +6,7 @@ use crate::types::*;
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::Writer;
 use roxmltree::{Document, Node, NodeType};
+use std::collections::HashMap;
 use std::io::Cursor;
 use thiserror::Error;
 
@@ -56,50 +57,198 @@ pub fn parse_qwen_svg(svg: &str) -> Result<QwenSvgDocument> {
 
 /// Parse CodeImage from SVG
 fn parse_code_image(root: Node) -> Result<QwenSvgDocument> {
-    let width = parse_length(root.attribute("width").unwrap_or("512"))?;
-    let height = parse_length(root.attribute("height").unwrap_or("512"))?;
     let view_box = parse_view_box(root.attribute("viewBox"))?;
-
-    let mut image = CodeImage {
-        width,
-        height,
-        view_box,
-        ..Default::default()
+    let viewport_width = if view_box.width > 0.0 {
+        view_box.width
+    } else {
+        512.0
+    };
+    let viewport_height = if view_box.height > 0.0 {
+        view_box.height
+    } else {
+        512.0
     };
 
+    let width = match root.attribute("width") {
+        Some(value) => parse_length_with_reference(value, viewport_width)?,
+        None => 512.0,
+    };
+    let height = match root.attribute("height") {
+        Some(value) => parse_length_with_reference(value, viewport_height)?,
+        None => 512.0,
+    };
+
+    let mut defs = Defs::default();
     for child in root.children() {
-        if child.tag_name().name() == "defs" {
-            image.defs = parse_defs(child)?;
+        if child.is_element() && child.tag_name().name() == "defs" {
+            defs = parse_defs(child)?;
         }
     }
-
-    let mut layer = Layer {
-        id: ElementId::new("layer-1"),
-        name: "Main".to_string(),
-        ..Layer::default()
+    let mut metadata = ImageMetadata {
+        creator: root.attribute("data-qwen-creator").map(str::to_string),
+        created: root.attribute("data-qwen-created").map(str::to_string),
+        modified: root.attribute("data-qwen-modified").map(str::to_string),
+        ..ImageMetadata::default()
     };
+    let mut explicit_layers = Vec::new();
+    let mut unlayered_elements = Vec::new();
 
     for child in root.children() {
-        if child.tag_name().name() != "defs" {
-            if let Some(elem) = parse_element(child, &image.defs)? {
-                layer.elements.push(elem);
+        if !child.is_element() {
+            continue;
+        }
+
+        match child.tag_name().name() {
+            "defs" => {}
+            "title" => metadata.title = child.text().map(str::to_string),
+            "desc" => metadata.description = child.text().map(str::to_string),
+            "g" if child.attribute("data-qwen-layer") == Some("true") => {
+                explicit_layers.push(parse_layer(child, &defs, viewport_width, viewport_height)?);
+            }
+            "text" if child.attribute("data-qwen-language-element").is_some() => {}
+            "path" if child.attribute("data-qwen-glyph").is_some() => {}
+            "font-face" => {}
+            _ => {
+                if let Some(elem) = parse_element(child, &defs, viewport_width, viewport_height)? {
+                    unlayered_elements.push(elem);
+                }
             }
         }
     }
 
-    image.layers = vec![layer];
+    let mut layers = explicit_layers;
+    if !unlayered_elements.is_empty() {
+        let layer_id = if layers.is_empty() {
+            ElementId::new("layer-1")
+        } else {
+            ElementId::new("layer-main")
+        };
+        let layer = Layer {
+            id: layer_id,
+            name: "Main".to_string(),
+            visible: true,
+            locked: false,
+            opacity: 1.0,
+            elements: unlayered_elements,
+        };
+        if layers.is_empty() {
+            layers.push(layer);
+        } else {
+            layers.insert(0, layer);
+        }
+    }
+    if layers.is_empty() {
+        layers.push(Layer {
+            id: ElementId::new("layer-1"),
+            name: "Main".to_string(),
+            visible: true,
+            locked: false,
+            opacity: 1.0,
+            elements: Vec::new(),
+        });
+    }
+
+    let image = CodeImage {
+        width,
+        height,
+        view_box,
+        layers,
+        defs,
+        metadata,
+    };
     Ok(QwenSvgDocument::Image(image))
+}
+
+fn parse_layer(
+    node: Node,
+    defs: &Defs,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> Result<Layer> {
+    let id = node
+        .attribute("id")
+        .map(ElementId::new)
+        .unwrap_or_else(|| ElementId::generate("layer"));
+    let name = node
+        .attribute("data-qwen-layer-name")
+        .map(str::to_string)
+        .unwrap_or_else(|| id.0.clone());
+    let hidden_by_display = node
+        .attribute("display")
+        .or_else(|| style_property(&node, "display"))
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("none"));
+    let hidden_by_visibility = node
+        .attribute("visibility")
+        .or_else(|| style_property(&node, "visibility"))
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("hidden"));
+    let visible = !hidden_by_display && !hidden_by_visibility;
+    let locked = node.attribute("data-qwen-layer-locked") == Some("true");
+    let opacity = node
+        .attribute("opacity")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1.0);
+
+    let mut elements = Vec::new();
+    for child in node.children() {
+        if let Some(elem) = parse_element(child, defs, viewport_width, viewport_height)? {
+            elements.push(elem);
+        }
+    }
+
+    Ok(Layer {
+        id,
+        name,
+        visible,
+        locked,
+        opacity,
+        elements,
+    })
+}
+
+fn style_property<'a>(node: &'a Node, property: &str) -> Option<&'a str> {
+    let style = node.attribute("style")?;
+    style.split(';').find_map(|declaration| {
+        let (name, value) = declaration.split_once(':')?;
+        (name.trim() == property).then(|| value.trim())
+    })
 }
 
 /// Parse CodeVideo from SVG
 fn parse_code_video(root: Node) -> Result<QwenSvgDocument> {
-    let base_image = parse_code_image(root)?.into_image().unwrap();
+    let base_image = parse_code_image(root)?
+        .into_image()
+        .ok_or_else(|| ParseError::Parse("Failed to parse video base image".to_string()))?;
+    let fps = root
+        .attribute("data-qwen-fps")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(30);
+    let duration = root
+        .attribute("data-qwen-duration")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(5.0);
+    let current_time = root
+        .attribute("data-qwen-current-time")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.0);
+    let loop_video = root.attribute("data-qwen-loop-video") == Some("true");
+    let autoplay = root.attribute("data-qwen-autoplay") == Some("true");
+
     let mut video = CodeVideo {
         base_image,
         ..Default::default()
     };
+    video.timeline.fps = fps;
+    video.timeline.duration = duration;
+    video.timeline.current_time = current_time;
+    video.metadata.title = video.base_image.metadata.title.clone();
+    video.metadata.description = video.base_image.metadata.description.clone();
+    video.metadata.loop_video = loop_video;
+    video.metadata.autoplay = autoplay;
 
     for child in root.children() {
+        if !child.is_element() {
+            continue;
+        }
         match child.tag_name().name() {
             "animate" | "animateTransform" | "animateMotion" => {
                 if let Some(anim) = parse_smil_animation(child)? {
@@ -120,16 +269,43 @@ fn parse_code_video(root: Node) -> Result<QwenSvgDocument> {
 
 /// Parse CodeLanguage from SVG
 fn parse_code_language(root: Node) -> Result<QwenSvgDocument> {
-    let base_image = parse_code_image(root)?.into_image().unwrap();
+    let base_image = parse_code_image(root)?
+        .into_image()
+        .ok_or_else(|| ParseError::Parse("Failed to parse language base image".to_string()))?;
+    let primary_language = root
+        .attribute("data-qwen-primary-language")
+        .map(str::to_string);
+    let languages = root
+        .attribute("data-qwen-languages")
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|language| !language.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_calligraphy = root.attribute("data-qwen-has-calligraphy") == Some("true");
+
     let mut lang = CodeLanguage {
         base_image,
         ..Default::default()
     };
+    lang.metadata.primary_language = primary_language;
+    lang.metadata.languages = languages;
+    lang.metadata.has_calligraphy = has_calligraphy;
+    lang.metadata.title = lang.base_image.metadata.title.clone();
+    lang.metadata.description = lang.base_image.metadata.description.clone();
 
+    let defs = lang.base_image.defs.clone();
     for child in root.children() {
+        if !child.is_element() {
+            continue;
+        }
         match child.tag_name().name() {
             "text" | "tspan" | "textPath" => {
-                if let Some(text_elem) = parse_text_element(child)? {
+                if let Some(text_elem) = parse_text_element(child, &defs)? {
                     lang.text_elements.push(text_elem);
                 }
             }
@@ -138,7 +314,7 @@ fn parse_code_language(root: Node) -> Result<QwenSvgDocument> {
                     lang.glyph_paths.push(glyph);
                 }
             }
-            "style" | "font-face" => {
+            "font-face" => {
                 if let Some(font) = parse_font_face(child)? {
                     lang.font_faces.push(font);
                 }
@@ -171,9 +347,26 @@ fn parse_code_audio(root: Node) -> Result<QwenSvgDocument> {
         hop_ms,
         ..Default::default()
     };
+    audio.metadata.artist = root.attribute("data-qwen-artist").map(str::to_string);
+    audio.metadata.duration = root
+        .attribute("data-qwen-duration")
+        .and_then(|value| value.parse().ok());
+    audio.metadata.channels = root
+        .attribute("data-qwen-channels")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    audio.metadata.bit_depth = root
+        .attribute("data-qwen-bit-depth")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
 
     for child in root.children() {
+        if !child.is_element() {
+            continue;
+        }
         match child.tag_name().name() {
+            "title" => audio.metadata.title = child.text().map(str::to_string),
+            "desc" => audio.metadata.description = child.text().map(str::to_string),
             "cosine" => {
                 if let Some(cos) = parse_cosine_window(child)? {
                     audio.cosines.push(cos);
@@ -237,43 +430,77 @@ fn parse_code_multimodal(root: Node) -> Result<QwenSvgDocument> {
 
 fn parse_length(s: &str) -> Result<f32> {
     let s = s.trim();
-    if let Some(value) = s.strip_suffix("px") {
+    let value = if let Some(value) = s.strip_suffix("px") {
         value
-            .parse()
-            .map_err(|_| ParseError::InvalidAttribute(s.to_string()))
     } else if let Some(value) = s.strip_suffix("pt") {
-        let val: f32 = value
-            .parse()
-            .map_err(|_| ParseError::InvalidAttribute(s.to_string()))?;
-        Ok(val * 1.333)
+        return value
+            .parse::<f32>()
+            .map(|val| val * 1.333)
+            .map_err(|_| ParseError::InvalidAttribute(s.to_string()));
     } else if let Some(value) = s.strip_suffix("mm") {
-        let val: f32 = value
-            .parse()
-            .map_err(|_| ParseError::InvalidAttribute(s.to_string()))?;
-        Ok(val * 3.7795)
+        return value
+            .parse::<f32>()
+            .map(|val| val * 3.7795)
+            .map_err(|_| ParseError::InvalidAttribute(s.to_string()));
     } else if let Some(value) = s.strip_suffix("cm") {
-        let val: f32 = value
-            .parse()
-            .map_err(|_| ParseError::InvalidAttribute(s.to_string()))?;
-        Ok(val * 37.795)
+        return value
+            .parse::<f32>()
+            .map(|val| val * 37.795)
+            .map_err(|_| ParseError::InvalidAttribute(s.to_string()));
     } else if let Some(value) = s.strip_suffix("in") {
-        let val: f32 = value
+        return value
+            .parse::<f32>()
+            .map(|val| val * 96.0)
+            .map_err(|_| ParseError::InvalidAttribute(s.to_string()));
+    } else if s.ends_with('%') {
+        return Err(ParseError::InvalidAttribute(format!(
+            "Percentage length requires a reference: {s}"
+        )));
+    } else {
+        s
+    };
+
+    value
+        .trim()
+        .parse()
+        .map_err(|_| ParseError::InvalidAttribute(s.to_string()))
+}
+
+fn parse_length_with_reference(s: &str, reference: f32) -> Result<f32> {
+    let trimmed = s.trim();
+    if let Some(value) = trimmed.strip_suffix('%') {
+        let percentage: f32 = value
+            .trim()
             .parse()
             .map_err(|_| ParseError::InvalidAttribute(s.to_string()))?;
-        Ok(val * 96.0)
-    } else if s.ends_with("%") {
-        Ok(512.0)
+        Ok(percentage / 100.0 * reference)
     } else {
-        s.parse()
-            .map_err(|_| ParseError::InvalidAttribute(s.to_string()))
+        parse_length(trimmed)
+    }
+}
+
+fn parse_length_attr(node: &Node, name: &str, default: f32, reference: f32) -> Result<f32> {
+    match node.attribute(name) {
+        Some(value) => parse_length_with_reference(value, reference),
+        None => Ok(default),
+    }
+}
+
+fn parse_optional_length_attr(node: &Node, name: &str, reference: f32) -> Result<Option<f32>> {
+    match node.attribute(name) {
+        Some(value) => parse_length_with_reference(value, reference).map(Some),
+        None => Ok(None),
     }
 }
 
 fn parse_view_box(attr: Option<&str>) -> Result<ViewBox> {
-    let vb = attr.unwrap_or("0 0 512 512");
+    let Some(vb) = attr else {
+        return Ok(ViewBox::default());
+    };
     let parts: Vec<f32> = vb
-        .split_whitespace()
-        .filter_map(|s| s.parse().ok())
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse().ok())
         .collect();
     if parts.len() == 4 {
         Ok(ViewBox {
@@ -283,8 +510,83 @@ fn parse_view_box(attr: Option<&str>) -> Result<ViewBox> {
             height: parts[3],
         })
     } else {
-        Ok(ViewBox::default())
+        Err(ParseError::InvalidAttribute(format!(
+            "Invalid viewBox: {vb}"
+        )))
     }
+}
+
+fn skip_svg_separators(chars: &mut std::iter::Peekable<std::str::Chars>) {
+    while matches!(chars.peek(), Some(ch) if ch.is_whitespace() || *ch == ',') {
+        chars.next();
+    }
+}
+
+fn parse_svg_number(
+    chars: &mut std::iter::Peekable<std::str::Chars>,
+) -> std::result::Result<f32, String> {
+    skip_svg_separators(chars);
+
+    let mut number = String::new();
+    if matches!(chars.peek(), Some('+' | '-')) {
+        number.push(chars.next().unwrap());
+    }
+
+    let mut mantissa_digits = 0;
+    let mut seen_dot = false;
+    while let Some(&ch) = chars.peek() {
+        if ch.is_ascii_digit() {
+            mantissa_digits += 1;
+            number.push(chars.next().unwrap());
+        } else if ch == '.' && !seen_dot {
+            seen_dot = true;
+            number.push(chars.next().unwrap());
+        } else {
+            break;
+        }
+    }
+
+    if mantissa_digits == 0 {
+        return Err("Invalid number in path data".to_string());
+    }
+
+    if matches!(chars.peek(), Some('e' | 'E')) {
+        number.push(chars.next().unwrap());
+        if matches!(chars.peek(), Some('+' | '-')) {
+            number.push(chars.next().unwrap());
+        }
+        let mut exponent_digits = 0;
+        while let Some(&ch) = chars.peek() {
+            if ch.is_ascii_digit() {
+                exponent_digits += 1;
+                number.push(chars.next().unwrap());
+            } else {
+                break;
+            }
+        }
+        if exponent_digits == 0 {
+            return Err("Invalid exponent in path data".to_string());
+        }
+    }
+
+    number
+        .parse()
+        .map_err(|_| "Invalid number in path data".to_string())
+}
+
+fn parse_svg_number_list(value: &str) -> Result<Vec<f32>> {
+    let mut chars = value.chars().peekable();
+    let mut numbers = Vec::new();
+    loop {
+        skip_svg_separators(&mut chars);
+        if chars.peek().is_none() {
+            break;
+        }
+        let number = parse_svg_number(&mut chars)
+            .map_err(|error| ParseError::InvalidAttribute(format!("{error}: {value}")))?;
+        numbers.push(number);
+    }
+    Ok(numbers)
 }
 
 fn parse_defs(node: Node) -> Result<Defs> {
@@ -307,46 +609,74 @@ fn parse_defs(node: Node) -> Result<Defs> {
     Ok(defs)
 }
 
+fn parse_gradient_coord(attr: Option<&str>) -> Option<f32> {
+    let value = attr?.trim();
+    if let Some(percent) = value.strip_suffix('%') {
+        percent.trim().parse::<f32>().ok().map(|v| v / 100.0)
+    } else {
+        value.parse::<f32>().ok()
+    }
+}
+
+fn parse_gradient_stop(child: Node) -> Result<GradientStop> {
+    let offset = match child.attribute("offset") {
+        Some(value) => {
+            let value = value.trim();
+            if let Some(percent) = value.strip_suffix('%') {
+                percent.trim().parse::<f32>().unwrap_or(0.0) / 100.0
+            } else {
+                value.parse::<f32>().unwrap_or(0.0)
+            }
+        }
+        None => 0.0,
+    };
+
+    let mut stop_color = child.attribute("stop-color").unwrap_or("black").to_string();
+    let mut stop_opacity = child
+        .attribute("stop-opacity")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1.0);
+
+    if let Some(style_attr) = child.attribute("style") {
+        for declaration in style_attr.split(';') {
+            let Some((property, value)) = declaration.split_once(':') else {
+                continue;
+            };
+            let property = property.trim();
+            let value = value.trim();
+            match property {
+                "stop-color" => stop_color = value.to_string(),
+                "stop-opacity" => {
+                    if let Ok(opacity) = value.parse() {
+                        stop_opacity = opacity;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(GradientStop {
+        offset,
+        color: parse_color(&stop_color)?,
+        opacity: stop_opacity,
+    })
+}
+
 fn parse_linear_gradient(node: Node) -> Result<LinearGradient> {
     let id = ElementId::new(
         node.attribute("id")
             .ok_or_else(|| ParseError::MissingAttribute("id".to_string()))?,
     );
-    let x1 = node
-        .attribute("x1")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
-    let y1 = node
-        .attribute("y1")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
-    let x2 = node
-        .attribute("x2")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1.0);
-    let y2 = node
-        .attribute("y2")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
+    let x1 = parse_gradient_coord(node.attribute("x1")).unwrap_or(0.0);
+    let y1 = parse_gradient_coord(node.attribute("y1")).unwrap_or(0.0);
+    let x2 = parse_gradient_coord(node.attribute("x2")).unwrap_or(1.0);
+    let y2 = parse_gradient_coord(node.attribute("y2")).unwrap_or(0.0);
 
     let mut stops = Vec::new();
     for child in node.children() {
-        if child.tag_name().name() == "stop" {
-            let offset = child
-                .attribute("offset")
-                .and_then(|s| s.trim_end_matches('%').parse::<f32>().ok())
-                .map(|v| v / 100.0)
-                .unwrap_or(0.0);
-            let stop_color = child.attribute("stop-color").unwrap_or("black");
-            let stop_opacity = child
-                .attribute("stop-opacity")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(1.0);
-            stops.push(GradientStop {
-                offset,
-                color: parse_color(stop_color)?,
-                opacity: stop_opacity,
-            });
+        if child.is_element() && child.tag_name().name() == "stop" {
+            stops.push(parse_gradient_stop(child)?);
         }
     }
 
@@ -358,8 +688,7 @@ fn parse_linear_gradient(node: Node) -> Result<LinearGradient> {
         y2,
         stops,
         spread_method: parse_spread_method(node.attribute("spreadMethod")),
-        gradient_transform: parse_transform(node.attribute("gradientTransform"))
-            .unwrap_or_default(),
+        gradient_transform: parse_transform(node.attribute("gradientTransform"))?,
         gradient_units: parse_gradient_units(node.attribute("gradientUnits")),
     })
 }
@@ -369,39 +698,16 @@ fn parse_radial_gradient(node: Node) -> Result<RadialGradient> {
         node.attribute("id")
             .ok_or_else(|| ParseError::MissingAttribute("id".to_string()))?,
     );
-    let cx = node
-        .attribute("cx")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.5);
-    let cy = node
-        .attribute("cy")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.5);
-    let r = node
-        .attribute("r")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.5);
-    let fx = node.attribute("fx").and_then(|s| s.parse().ok());
-    let fy = node.attribute("fy").and_then(|s| s.parse().ok());
+    let cx = parse_gradient_coord(node.attribute("cx")).unwrap_or(0.5);
+    let cy = parse_gradient_coord(node.attribute("cy")).unwrap_or(0.5);
+    let r = parse_gradient_coord(node.attribute("r")).unwrap_or(0.5);
+    let fx = parse_gradient_coord(node.attribute("fx"));
+    let fy = parse_gradient_coord(node.attribute("fy"));
 
     let mut stops = Vec::new();
     for child in node.children() {
-        if child.tag_name().name() == "stop" {
-            let offset = child
-                .attribute("offset")
-                .and_then(|s| s.trim_end_matches('%').parse::<f32>().ok())
-                .map(|v| v / 100.0)
-                .unwrap_or(0.0);
-            let stop_color = child.attribute("stop-color").unwrap_or("black");
-            let stop_opacity = child
-                .attribute("stop-opacity")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(1.0);
-            stops.push(GradientStop {
-                offset,
-                color: parse_color(stop_color)?,
-                opacity: stop_opacity,
-            });
+        if child.is_element() && child.tag_name().name() == "stop" {
+            stops.push(parse_gradient_stop(child)?);
         }
     }
 
@@ -414,14 +720,13 @@ fn parse_radial_gradient(node: Node) -> Result<RadialGradient> {
         fy,
         stops,
         spread_method: parse_spread_method(node.attribute("spreadMethod")),
-        gradient_transform: parse_transform(node.attribute("gradientTransform"))
-            .unwrap_or_default(),
+        gradient_transform: parse_transform(node.attribute("gradientTransform"))?,
         gradient_units: parse_gradient_units(node.attribute("gradientUnits")),
     })
 }
 
 fn parse_spread_method(attr: Option<&str>) -> SpreadMethod {
-    match attr {
+    match attr.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         Some("reflect") => SpreadMethod::Reflect,
         Some("repeat") => SpreadMethod::Repeat,
         _ => SpreadMethod::Pad,
@@ -429,27 +734,111 @@ fn parse_spread_method(attr: Option<&str>) -> SpreadMethod {
 }
 
 fn parse_gradient_units(attr: Option<&str>) -> GradientUnits {
-    match attr {
-        Some("userSpaceOnUse") => GradientUnits::UserSpaceOnUse,
+    match attr.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("userspaceonuse") => GradientUnits::UserSpaceOnUse,
         _ => GradientUnits::ObjectBoundingBox,
     }
 }
 
 fn parse_transform(attr: Option<&str>) -> Result<Transform> {
-    let s = attr.unwrap_or("");
-    if s.is_empty() {
+    let Some(value) = attr else {
+        return Ok(Transform::identity());
+    };
+    let value = value.trim();
+    if value.is_empty() {
         return Ok(Transform::identity());
     }
-    if s.starts_with("matrix(") && s.ends_with(")") {
-        let vals: Vec<f32> = s[7..s.len() - 1]
-            .split(',')
-            .filter_map(|v| v.trim().parse().ok())
-            .collect();
-        if vals.len() == 6 {
-            return Ok(Transform(vals.try_into().unwrap()));
+
+    let mut chars = value.chars().peekable();
+    let mut result = Transform::identity();
+
+    loop {
+        skip_svg_separators(&mut chars);
+        match chars.peek() {
+            None => break,
+            Some(ch) if ch.is_ascii_alphabetic() => {}
+            Some(ch) => {
+                return Err(ParseError::InvalidAttribute(format!(
+                    "Invalid transform '{value}' near '{ch}'"
+                )));
+            }
         }
+
+        let mut name = String::new();
+        while let Some(&ch) = chars.peek() {
+            if ch.is_ascii_alphabetic() {
+                name.push(chars.next().unwrap());
+            } else {
+                break;
+            }
+        }
+        while matches!(chars.peek(), Some(ch) if ch.is_whitespace()) {
+            chars.next();
+        }
+        if chars.next() != Some('(') {
+            return Err(ParseError::InvalidAttribute(format!(
+                "Invalid transform function '{name}' in '{value}'"
+            )));
+        }
+
+        let mut arguments = String::new();
+        let mut closed = false;
+        for ch in chars.by_ref() {
+            if ch == ')' {
+                closed = true;
+                break;
+            }
+            arguments.push(ch);
+        }
+        if !closed {
+            return Err(ParseError::InvalidAttribute(format!(
+                "Unterminated transform function '{name}' in '{value}'"
+            )));
+        }
+
+        let numbers = parse_svg_number_list(&arguments)?;
+        let matrix = transform_from_function(&name, &numbers).ok_or_else(|| {
+            ParseError::InvalidAttribute(format!(
+                "Invalid transform function '{name}({arguments})'"
+            ))
+        })?;
+        result = result.multiply(&matrix);
     }
-    Ok(Transform::identity())
+
+    Ok(result)
+}
+
+fn transform_from_function(name: &str, numbers: &[f32]) -> Option<Transform> {
+    match (name, numbers) {
+        ("matrix", [a, b, c, d, e, f]) => Some(Transform([*a, *b, *c, *d, *e, *f])),
+        ("translate", [tx]) => Some(Transform::translate(*tx, 0.0)),
+        ("translate", [tx, ty]) => Some(Transform::translate(*tx, *ty)),
+        ("scale", [sx]) => Some(Transform::scale(*sx, *sx)),
+        ("scale", [sx, sy]) => Some(Transform::scale(*sx, *sy)),
+        ("rotate", [angle]) => Some(Transform::rotate(angle.to_radians())),
+        ("rotate", [angle, cx, cy]) => Some(
+            Transform::translate(*cx, *cy)
+                .multiply(&Transform::rotate(angle.to_radians()))
+                .multiply(&Transform::translate(-*cx, -*cy)),
+        ),
+        ("skewX", [angle]) => Some(Transform([
+            1.0,
+            0.0,
+            angle.to_radians().tan(),
+            1.0,
+            0.0,
+            0.0,
+        ])),
+        ("skewY", [angle]) => Some(Transform([
+            1.0,
+            angle.to_radians().tan(),
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+        ])),
+        _ => None,
+    }
 }
 
 fn parse_color(s: &str) -> Result<Color> {
@@ -482,49 +871,45 @@ fn parse_color(s: &str) -> Result<Color> {
     Ok(Color::Named(s.to_string()))
 }
 
-fn parse_style(node: &Node, defs: &Defs) -> Style {
+fn parse_style(node: &Node, defs: &Defs) -> Result<Style> {
     let mut style = Style::default();
 
+    const PRESENTATION_ATTRIBUTES: &[(&str, &str)] = &[
+        ("fill", "fill"),
+        ("stroke", "stroke"),
+        ("stroke-width", "stroke-width"),
+        ("stroke-linecap", "stroke-linecap"),
+        ("stroke-linejoin", "stroke-linejoin"),
+        ("stroke-dasharray", "stroke-dasharray"),
+        ("stroke-dashoffset", "stroke-dashoffset"),
+        ("opacity", "opacity"),
+        ("fill-opacity", "fill-opacity"),
+        ("stroke-opacity", "stroke-opacity"),
+        ("transform", "transform"),
+        ("clip-path", "clip-path"),
+        ("mask", "mask"),
+        ("filter", "filter"),
+    ];
+
+    // Presentation attributes have lower priority than inline styles.
+    for (attribute, property) in PRESENTATION_ATTRIBUTES {
+        if let Some(value) = node.attribute(*attribute) {
+            apply_style_property(&mut style, property, value, defs)?;
+        }
+    }
+
     if let Some(style_attr) = node.attribute("style") {
-        for decl in style_attr.split(';') {
-            let parts: Vec<&str> = decl.split(':').collect();
-            if parts.len() == 2 {
-                let prop = parts[0].trim();
-                let val = parts[1].trim();
-                apply_style_property(&mut style, prop, val, defs);
+        for declaration in style_attr.split(';') {
+            if let Some((property, value)) = declaration.split_once(':') {
+                apply_style_property(&mut style, property.trim(), value.trim(), defs)?;
             }
         }
     }
 
-    if let Some(fill) = node.attribute("fill") {
-        style.fill = parse_paint(fill, defs);
-    }
-    if let Some(stroke) = node.attribute("stroke") {
-        style.stroke = parse_paint(stroke, defs);
-    }
-    if let Some(sw) = node.attribute("stroke-width") {
-        style.stroke_width = sw.parse().unwrap_or(1.0);
-    }
-    if let Some(opacity) = node.attribute("opacity") {
-        style.opacity = opacity.parse().unwrap_or(1.0);
-    }
-    if let Some(fill_opacity) = node.attribute("fill-opacity") {
-        style.fill_opacity = fill_opacity.parse().unwrap_or(1.0);
-    }
-    if let Some(stroke_opacity) = node.attribute("stroke-opacity") {
-        style.stroke_opacity = stroke_opacity.parse().unwrap_or(1.0);
-    }
-    if let Some(transform) = node.attribute("transform") {
-        style.transform = parse_transform(Some(transform)).unwrap_or_default();
-    }
-    if let Some(clip_path) = node.attribute("clip-path") {
-        style.clip_path = Some(clip_path.to_string());
-    }
-
-    style
+    Ok(style)
 }
 
-fn apply_style_property(style: &mut Style, prop: &str, val: &str, defs: &Defs) {
+fn apply_style_property(style: &mut Style, prop: &str, val: &str, defs: &Defs) -> Result<()> {
     match prop {
         "fill" => style.fill = parse_paint(val, defs),
         "stroke" => style.stroke = parse_paint(val, defs),
@@ -545,7 +930,7 @@ fn apply_style_property(style: &mut Style, prop: &str, val: &str, defs: &Defs) {
         }
         "stroke-dasharray" => {
             style.stroke_dasharray = val
-                .split(',')
+                .split(|c: char| c == ',' || c.is_whitespace())
                 .filter_map(|v| v.trim().parse().ok())
                 .collect()
         }
@@ -553,10 +938,13 @@ fn apply_style_property(style: &mut Style, prop: &str, val: &str, defs: &Defs) {
         "opacity" => style.opacity = val.parse().unwrap_or(1.0),
         "fill-opacity" => style.fill_opacity = val.parse().unwrap_or(1.0),
         "stroke-opacity" => style.stroke_opacity = val.parse().unwrap_or(1.0),
-        "transform" => style.transform = parse_transform(Some(val)).unwrap_or_default(),
+        "transform" => style.transform = parse_transform(Some(val))?,
         "clip-path" => style.clip_path = Some(val.to_string()),
+        "mask" => style.mask = Some(val.to_string()),
+        "filter" => style.filter = Some(val.to_string()),
         _ => {}
     }
+    Ok(())
 }
 
 fn parse_paint(s: &str, defs: &Defs) -> Paint {
@@ -577,14 +965,24 @@ fn parse_paint(s: &str, defs: &Defs) -> Paint {
     Paint::Color(parse_color(s).unwrap_or(Color::None))
 }
 
-fn parse_element(node: Node, defs: &Defs) -> Result<Option<Element>> {
+fn parse_element(
+    node: Node,
+    defs: &Defs,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> Result<Option<Element>> {
     if node.node_type() != NodeType::Element {
         return Ok(None);
     }
 
     let tag = node.tag_name().name();
-    let id = ElementId::new(node.attribute("id").unwrap_or(&ElementId::generate(tag).0));
-    let style = parse_style(&node, defs);
+    let id = match node.attribute("id") {
+        Some(id) => ElementId::new(id),
+        None => ElementId::generate(tag),
+    };
+    let style = parse_style(&node, defs)?;
+    let diagonal = (viewport_width * viewport_width + viewport_height * viewport_height).sqrt()
+        / std::f32::consts::SQRT_2;
 
     let elem = match tag {
         "path" => {
@@ -597,60 +995,27 @@ fn parse_element(node: Node, defs: &Defs) -> Result<Option<Element>> {
         }
         "rect" => Element::Rect {
             id,
-            x: node
-                .attribute("x")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            y: node
-                .attribute("y")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            width: node
-                .attribute("width")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            height: node
-                .attribute("height")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            rx: node.attribute("rx").and_then(|s| s.parse().ok()),
-            ry: node.attribute("ry").and_then(|s| s.parse().ok()),
+            x: parse_length_attr(&node, "x", 0.0, viewport_width)?,
+            y: parse_length_attr(&node, "y", 0.0, viewport_height)?,
+            width: parse_length_attr(&node, "width", 0.0, viewport_width)?,
+            height: parse_length_attr(&node, "height", 0.0, viewport_height)?,
+            rx: parse_optional_length_attr(&node, "rx", viewport_width)?,
+            ry: parse_optional_length_attr(&node, "ry", viewport_height)?,
             style,
         },
         "circle" => Element::Circle {
             id,
-            cx: node
-                .attribute("cx")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            cy: node
-                .attribute("cy")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            r: node
-                .attribute("r")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
+            cx: parse_length_attr(&node, "cx", 0.0, viewport_width)?,
+            cy: parse_length_attr(&node, "cy", 0.0, viewport_height)?,
+            r: parse_length_attr(&node, "r", 0.0, diagonal)?,
             style,
         },
         "ellipse" => Element::Ellipse {
             id,
-            cx: node
-                .attribute("cx")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            cy: node
-                .attribute("cy")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            rx: node
-                .attribute("rx")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            ry: node
-                .attribute("ry")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
+            cx: parse_length_attr(&node, "cx", 0.0, viewport_width)?,
+            cy: parse_length_attr(&node, "cy", 0.0, viewport_height)?,
+            rx: parse_length_attr(&node, "rx", 0.0, viewport_width)?,
+            ry: parse_length_attr(&node, "ry", 0.0, viewport_height)?,
             style,
         },
         "polygon" => {
@@ -663,28 +1028,16 @@ fn parse_element(node: Node, defs: &Defs) -> Result<Option<Element>> {
         }
         "line" => Element::Line {
             id,
-            x1: node
-                .attribute("x1")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            y1: node
-                .attribute("y1")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            x2: node
-                .attribute("x2")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            y2: node
-                .attribute("y2")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
+            x1: parse_length_attr(&node, "x1", 0.0, viewport_width)?,
+            y1: parse_length_attr(&node, "y1", 0.0, viewport_height)?,
+            x2: parse_length_attr(&node, "x2", 0.0, viewport_width)?,
+            y2: parse_length_attr(&node, "y2", 0.0, viewport_height)?,
             style,
         },
         "g" => {
             let mut children = Vec::new();
             for child in node.children() {
-                if let Some(elem) = parse_element(child, defs)? {
+                if let Some(elem) = parse_element(child, defs, viewport_width, viewport_height)? {
                     children.push(elem);
                 }
             }
@@ -696,21 +1049,13 @@ fn parse_element(node: Node, defs: &Defs) -> Result<Option<Element>> {
         }
         "text" => Element::Text {
             id,
-            x: node
-                .attribute("x")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            y: node
-                .attribute("y")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
+            x: parse_length_attr(&node, "x", 0.0, viewport_width)?,
+            y: parse_length_attr(&node, "y", 0.0, viewport_height)?,
             content: node.text().unwrap_or("").to_string(),
             style,
-            font_family: node.attribute("font-family").map(|s| s.to_string()),
-            font_size: node
-                .attribute("font-size")
-                .and_then(|s| parse_length(s).ok()),
-            font_weight: node.attribute("font-weight").map(|s| s.to_string()),
+            font_family: node.attribute("font-family").map(str::to_string),
+            font_size: parse_optional_length_attr(&node, "font-size", diagonal)?,
+            font_weight: node.attribute("font-weight").map(str::to_string),
             text_anchor: node.attribute("text-anchor").map(|s| match s {
                 "middle" => TextAnchor::Middle,
                 "end" => TextAnchor::End,
@@ -726,8 +1071,8 @@ fn parse_element(node: Node, defs: &Defs) -> Result<Option<Element>> {
             id,
             content: node.text().unwrap_or("").to_string(),
             style,
-            dx: node.attribute("dx").and_then(|s| s.parse().ok()),
-            dy: node.attribute("dy").and_then(|s| s.parse().ok()),
+            dx: parse_optional_length_attr(&node, "dx", viewport_width)?,
+            dy: parse_optional_length_attr(&node, "dy", viewport_height)?,
         },
         "textPath" => Element::TextPath {
             id,
@@ -738,10 +1083,14 @@ fn parse_element(node: Node, defs: &Defs) -> Result<Option<Element>> {
                 .to_string(),
             content: node.text().unwrap_or("").to_string(),
             style,
-            start_offset: node
-                .attribute("startOffset")
-                .and_then(|s| s.trim_end_matches('%').parse::<f32>().ok())
-                .map(|v| v / 100.0),
+            start_offset: node.attribute("startOffset").and_then(|s| {
+                let s = s.trim();
+                if let Some(percent) = s.strip_suffix('%') {
+                    percent.parse::<f32>().ok().map(|v| v / 100.0)
+                } else {
+                    s.parse::<f32>().ok()
+                }
+            }),
             method: node.attribute("method").map(|s| match s {
                 "stretch" => TextPathMethod::Stretch,
                 _ => TextPathMethod::Align,
@@ -758,16 +1107,10 @@ fn parse_element(node: Node, defs: &Defs) -> Result<Option<Element>> {
                 .or_else(|| node.attribute("xlink:href"))
                 .unwrap_or("")
                 .to_string(),
-            x: node
-                .attribute("x")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            y: node
-                .attribute("y")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            width: node.attribute("width").and_then(|s| s.parse().ok()),
-            height: node.attribute("height").and_then(|s| s.parse().ok()),
+            x: parse_length_attr(&node, "x", 0.0, viewport_width)?,
+            y: parse_length_attr(&node, "y", 0.0, viewport_height)?,
+            width: parse_optional_length_attr(&node, "width", viewport_width)?,
+            height: parse_optional_length_attr(&node, "height", viewport_height)?,
             style,
         },
         "image" => Element::Image {
@@ -777,22 +1120,10 @@ fn parse_element(node: Node, defs: &Defs) -> Result<Option<Element>> {
                 .or_else(|| node.attribute("xlink:href"))
                 .unwrap_or("")
                 .to_string(),
-            x: node
-                .attribute("x")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            y: node
-                .attribute("y")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            width: node
-                .attribute("width")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
-            height: node
-                .attribute("height")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0.0),
+            x: parse_length_attr(&node, "x", 0.0, viewport_width)?,
+            y: parse_length_attr(&node, "y", 0.0, viewport_height)?,
+            width: parse_length_attr(&node, "width", 0.0, viewport_width)?,
+            height: parse_length_attr(&node, "height", 0.0, viewport_height)?,
             style,
         },
         _ => return Ok(None),
@@ -802,29 +1133,26 @@ fn parse_element(node: Node, defs: &Defs) -> Result<Option<Element>> {
 }
 
 fn parse_points(s: &str) -> Vec<(f32, f32)> {
-    s.split_whitespace()
-        .filter_map(|p| {
-            let coords: Vec<f32> = p.split(',').filter_map(|c| c.parse().ok()).collect();
-            if coords.len() == 2 {
-                Some((coords[0], coords[1]))
-            } else {
-                None
-            }
-        })
+    let numbers = parse_svg_number_list(s).unwrap_or_default();
+    numbers
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (pair[0], pair[1]))
         .collect()
 }
 
 // SMIL Animation parsing
 fn parse_smil_animation(node: Node) -> Result<Option<Animation>> {
-    let id = ElementId::new(
-        node.attribute("id")
-            .unwrap_or(&ElementId::generate("anim").0),
-    );
-    let target = ElementId::new(
-        node.attribute("href")
-            .or_else(|| node.attribute("xlink:href"))
-            .unwrap_or(""),
-    );
+    let id = match node.attribute("id") {
+        Some(id) => ElementId::new(id),
+        None => ElementId::generate("anim"),
+    };
+    let target_raw = node
+        .attribute("href")
+        .or_else(|| node.attribute("xlink:href"))
+        .unwrap_or("");
+    let target = ElementId::new(target_raw.trim().trim_start_matches('#'));
     let attribute_name = node.attribute("attributeName").unwrap_or("");
 
     let attribute = match attribute_name {
@@ -844,6 +1172,8 @@ fn parse_smil_animation(node: Node) -> Result<Option<Animation>> {
         "r" => AnimatedAttribute::R,
         "points" => AnimatedAttribute::Points,
         "d" => AnimatedAttribute::D,
+        "offset-distance" => AnimatedAttribute::OffsetDistance,
+        "offset-rotate" => AnimatedAttribute::OffsetRotate,
         _ => AnimatedAttribute::Custom(attribute_name.to_string()),
     };
 
@@ -860,12 +1190,19 @@ fn parse_smil_animation(node: Node) -> Result<Option<Animation>> {
         }
     } else if let Some(values_attr) = node.attribute("values") {
         AnimationValues::Values {
-            values: values_attr
-                .split(';')
-                .map(|s| s.trim().to_string())
-                .collect(),
+            values: if values_attr.trim().is_empty() {
+                Vec::new()
+            } else {
+                values_attr
+                    .split(';')
+                    .map(|s| s.trim().to_string())
+                    .collect()
+            },
         }
-    } else if let Some(keyframes) = node.attribute("keyframes") {
+    } else if let Some(keyframes) = node
+        .attribute("keyframes")
+        .or_else(|| node.attribute("data-qwen-keyframes"))
+    {
         AnimationValues::Keyframes {
             keyframes_ref: keyframes.to_string(),
         }
@@ -877,6 +1214,11 @@ fn parse_smil_animation(node: Node) -> Result<Option<Animation>> {
     let dur = parse_time(node.attribute("dur")).unwrap_or(1.0);
     let repeat_count = parse_repeat_count(node.attribute("repeatCount"));
     let fill = parse_fill_mode(node.attribute("fill"));
+    let easing = node
+        .attribute("data-qwen-easing")
+        .and_then(parse_easing)
+        .unwrap_or(EasingFunction::Linear);
+    let direction = parse_playback_direction(node.attribute("data-qwen-direction"));
 
     Ok(Some(Animation {
         id,
@@ -889,10 +1231,19 @@ fn parse_smil_animation(node: Node) -> Result<Option<Animation>> {
             end: node.attribute("end").and_then(|s| parse_time(Some(s)).ok()),
             repeat_count,
             fill,
-            easing: EasingFunction::Linear,
-            direction: PlaybackDirection::Normal,
+            easing,
+            direction,
         },
     }))
+}
+
+fn parse_playback_direction(value: Option<&str>) -> PlaybackDirection {
+    match value {
+        Some("reverse") => PlaybackDirection::Reverse,
+        Some("alternate") => PlaybackDirection::Alternate,
+        Some("alternate-reverse") => PlaybackDirection::AlternateReverse,
+        _ => PlaybackDirection::Normal,
+    }
 }
 
 fn parse_time(s: Option<&str>) -> Result<f32> {
@@ -931,20 +1282,407 @@ fn parse_fill_mode(s: Option<&str>) -> FillMode {
     }
 }
 
-fn parse_css_keyframes(_node: Node) -> Result<Option<Vec<KeyframeRule>>> {
-    Ok(None)
+fn parse_css_keyframes(node: Node) -> Result<Option<Vec<KeyframeRule>>> {
+    let Some(css) = node.text() else {
+        return Ok(None);
+    };
+    let mut rules = Vec::new();
+    let mut remaining = css;
+
+    while let Some(index) = remaining.find("@keyframes") {
+        let after_name = &remaining[index + "@keyframes".len()..];
+        let Some(open) = after_name.find('{') else {
+            break;
+        };
+        let name = after_name[..open].trim().to_string();
+        let body_start = open + 1;
+        let Some(close) = find_matching_brace(&after_name[body_start..]) else {
+            break;
+        };
+        let body = &after_name[body_start..body_start + close];
+        let keyframes = parse_keyframe_blocks(body)?;
+        if !name.is_empty() {
+            rules.push(KeyframeRule { name, keyframes });
+        }
+        remaining = &after_name[body_start + close + 1..];
+    }
+
+    Ok(if rules.is_empty() { None } else { Some(rules) })
 }
 
-fn parse_text_element(_node: Node) -> Result<Option<TextElement>> {
-    Ok(None)
+fn find_matching_brace(value: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, ch) in value.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                if depth == 0 {
+                    return Some(index);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
-fn parse_glyph_path(_node: Node) -> Result<Option<GlyphPath>> {
-    Ok(None)
+fn parse_keyframe_blocks(body: &str) -> Result<Vec<Keyframe>> {
+    let mut keyframes = Vec::new();
+    let mut remaining = body;
+
+    while let Some(open) = remaining.find('{') {
+        let selector = remaining[..open].trim();
+        let rest = &remaining[open + 1..];
+        let Some(close) = find_matching_brace(rest) else {
+            break;
+        };
+        let declarations = &rest[..close];
+        let mut values = HashMap::new();
+        let mut easing = None;
+        for declaration in declarations.split(';') {
+            let Some((property, value)) = declaration.split_once(':') else {
+                continue;
+            };
+            let property = property.trim();
+            let value = value.trim();
+            if property.is_empty() || value.is_empty() {
+                continue;
+            }
+            if property == "animation-timing-function" {
+                easing = parse_easing(value);
+            } else {
+                values.insert(property.to_string(), value.to_string());
+            }
+        }
+        for offset in parse_keyframe_offsets(selector) {
+            keyframes.push(Keyframe {
+                offset,
+                values: values.clone(),
+                easing: easing.clone(),
+            });
+        }
+        remaining = &rest[close + 1..];
+    }
+
+    Ok(keyframes)
 }
 
-fn parse_font_face(_node: Node) -> Result<Option<FontFace>> {
-    Ok(None)
+fn parse_keyframe_offsets(selector: &str) -> Vec<f32> {
+    selector
+        .split(',')
+        .filter_map(|part| {
+            let part = part.trim();
+            match part {
+                "from" => Some(0.0),
+                "to" => Some(1.0),
+                _ => part
+                    .strip_suffix('%')
+                    .and_then(|value| value.trim().parse::<f32>().ok())
+                    .map(|value| value / 100.0),
+            }
+        })
+        .collect()
+}
+
+fn parse_easing(value: &str) -> Option<EasingFunction> {
+    let value = value.trim();
+    match value {
+        "linear" => Some(EasingFunction::Linear),
+        "ease" => Some(EasingFunction::Ease),
+        "ease-in" => Some(EasingFunction::EaseIn),
+        "ease-out" => Some(EasingFunction::EaseOut),
+        "ease-in-out" => Some(EasingFunction::EaseInOut),
+        _ => {
+            if let Some(inner) = value
+                .strip_prefix("cubic-bezier(")
+                .and_then(|v| v.strip_suffix(')'))
+            {
+                let numbers = parse_svg_number_list(inner).ok()?;
+                if numbers.len() == 4 {
+                    return Some(EasingFunction::CubicBezier(
+                        numbers[0], numbers[1], numbers[2], numbers[3],
+                    ));
+                }
+            }
+            if let Some(inner) = value
+                .strip_prefix("steps(")
+                .and_then(|v| v.strip_suffix(')'))
+            {
+                let mut parts = inner.split(',');
+                if let Some(count) = parts.next().and_then(|v| v.trim().parse::<u32>().ok()) {
+                    let position = match parts.next().map(str::trim) {
+                        Some("jump-start") => StepPosition::JumpStart,
+                        Some("jump-end") => StepPosition::JumpEnd,
+                        Some("jump-none") => StepPosition::JumpNone,
+                        Some("jump-both") => StepPosition::JumpBoth,
+                        Some("start") => StepPosition::Start,
+                        _ => StepPosition::End,
+                    };
+                    return Some(EasingFunction::Steps(count, position));
+                }
+            }
+            if value.is_empty() {
+                None
+            } else {
+                Some(EasingFunction::Custom(value.to_string()))
+            }
+        }
+    }
+}
+
+fn parse_text_element(node: Node, defs: &Defs) -> Result<Option<TextElement>> {
+    if node.tag_name().name() != "text"
+        || node.attribute("data-qwen-language-element") != Some("true")
+    {
+        return Ok(None);
+    }
+
+    let id = match node.attribute("id") {
+        Some(id) => ElementId::new(id),
+        None => ElementId::generate("text"),
+    };
+    let style = parse_style(&node, defs)?;
+    let x = parse_length_attr(&node, "x", 0.0, 512.0)?;
+    let y = parse_length_attr(&node, "y", 0.0, 512.0)?;
+    let direction = match node.attribute("data-qwen-direction").unwrap_or("ltr") {
+        "rtl" => TextDirection::Rtl,
+        "ttb" => TextDirection::Ttb,
+        "btt" => TextDirection::Btt,
+        _ => TextDirection::Ltr,
+    };
+    let writing_mode = match node
+        .attribute("data-qwen-writing-mode")
+        .unwrap_or("horizontal-tb")
+    {
+        "vertical-rl" => WritingMode::VerticalRl,
+        "vertical-lr" => WritingMode::VerticalLr,
+        "sideways-rl" => WritingMode::SidewaysRl,
+        "sideways-lr" => WritingMode::SidewaysLr,
+        _ => WritingMode::HorizontalTb,
+    };
+    let text_align = match node.attribute("text-align").unwrap_or("left") {
+        "center" => TextAlign::Center,
+        "right" => TextAlign::Right,
+        "justify" => TextAlign::Justify,
+        "start" => TextAlign::Start,
+        "end" => TextAlign::End,
+        _ => TextAlign::Left,
+    };
+    let vertical_align = match node.attribute("vertical-align").unwrap_or("baseline") {
+        "top" => VerticalAlign::Top,
+        "middle" => VerticalAlign::Middle,
+        "bottom" => VerticalAlign::Bottom,
+        "text-top" => VerticalAlign::TextTop,
+        "text-bottom" => VerticalAlign::TextBottom,
+        _ => VerticalAlign::Baseline,
+    };
+
+    Ok(Some(TextElement {
+        id,
+        content: node.text().unwrap_or("").to_string(),
+        language: node.attribute("data-qwen-language").map(str::to_string),
+        direction,
+        writing_mode,
+        layout: TextLayout {
+            x,
+            y,
+            width: parse_optional_length_attr(&node, "width", 512.0)?,
+            height: parse_optional_length_attr(&node, "height", 512.0)?,
+            line_height: node
+                .attribute("data-qwen-line-height")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(1.2),
+            letter_spacing: node
+                .attribute("letter-spacing")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0.0),
+            word_spacing: node
+                .attribute("word-spacing")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0.0),
+            text_align,
+            vertical_align,
+        },
+        style,
+    }))
+}
+
+fn parse_glyph_path(node: Node) -> Result<Option<GlyphPath>> {
+    if node.tag_name().name() != "path" || node.attribute("data-qwen-glyph").is_none() {
+        return Ok(None);
+    }
+
+    let id = match node.attribute("id") {
+        Some(id) => ElementId::new(id),
+        None => ElementId::generate("glyph"),
+    };
+    let char = node.attribute("data-qwen-char").unwrap_or("").to_string();
+    let unicode = node
+        .attribute("data-qwen-unicode")
+        .and_then(|value| value.parse().ok())
+        .or_else(|| char.chars().next().map(|ch| ch as u32))
+        .unwrap_or(0);
+    let ink_path = PathData::from_string(node.attribute("d").unwrap_or(""))?;
+    let median_path = node
+        .attribute("data-qwen-median-path")
+        .filter(|value| !value.is_empty())
+        .map(PathData::from_string)
+        .transpose()?;
+    let advance_width = node
+        .attribute("data-qwen-advance-width")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.0);
+    let advance_height = node
+        .attribute("data-qwen-advance-height")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.0);
+    let bounds = match node.attribute("data-qwen-bounds") {
+        Some(value) => {
+            let numbers = parse_svg_number_list(value)?;
+            if numbers.len() == 4 {
+                ViewBox {
+                    x: numbers[0],
+                    y: numbers[1],
+                    width: numbers[2],
+                    height: numbers[3],
+                }
+            } else {
+                ViewBox::default()
+            }
+        }
+        None => ViewBox::default(),
+    };
+
+    Ok(Some(GlyphPath {
+        id,
+        char,
+        unicode,
+        ink_path,
+        median_path,
+        advance_width,
+        advance_height,
+        bounds,
+    }))
+}
+
+fn parse_font_face(node: Node) -> Result<Option<FontFace>> {
+    if node.tag_name().name() != "font-face" {
+        return Ok(None);
+    }
+    let id = match node.attribute("id") {
+        Some(id) => ElementId::new(id),
+        None => ElementId::generate("font"),
+    };
+    let family = node
+        .attribute("font-family")
+        .or_else(|| node.attribute("data-qwen-family"))
+        .unwrap_or("sans-serif")
+        .to_string();
+    let weight = parse_font_weight(node.attribute("font-weight"));
+    let style = match node.attribute("font-style").unwrap_or("normal") {
+        "italic" => FontStyle::Italic,
+        "oblique" => FontStyle::Oblique,
+        _ => FontStyle::Normal,
+    };
+    let stretch = parse_font_stretch(node.attribute("font-stretch"));
+    let src = parse_font_source(node.attribute("data-qwen-font-src"), &family);
+
+    Ok(Some(FontFace {
+        id,
+        family,
+        weight,
+        style,
+        stretch,
+        src,
+        unicode_range: node.attribute("unicode-range").map(str::to_string),
+    }))
+}
+
+fn parse_font_weight(value: Option<&str>) -> FontWeight {
+    match value.unwrap_or("normal").trim() {
+        "thin" => FontWeight::Thin,
+        "extra-light" => FontWeight::ExtraLight,
+        "light" => FontWeight::Light,
+        "medium" => FontWeight::Medium,
+        "semi-bold" => FontWeight::SemiBold,
+        "bold" => FontWeight::Bold,
+        "extra-bold" => FontWeight::ExtraBold,
+        "black" => FontWeight::Black,
+        other => other
+            .parse::<u16>()
+            .map(FontWeight::Weight)
+            .unwrap_or(FontWeight::Normal),
+    }
+}
+
+fn parse_font_stretch(value: Option<&str>) -> FontStretch {
+    match value.unwrap_or("normal") {
+        "ultra-condensed" => FontStretch::UltraCondensed,
+        "extra-condensed" => FontStretch::ExtraCondensed,
+        "condensed" => FontStretch::Condensed,
+        "semi-condensed" => FontStretch::SemiCondensed,
+        "semi-expanded" => FontStretch::SemiExpanded,
+        "expanded" => FontStretch::Expanded,
+        "extra-expanded" => FontStretch::ExtraExpanded,
+        "ultra-expanded" => FontStretch::UltraExpanded,
+        _ => FontStretch::Normal,
+    }
+}
+
+fn parse_font_source(value: Option<&str>, family: &str) -> FontSource {
+    let Some(value) = value else {
+        return FontSource::Local {
+            name: family.to_string(),
+        };
+    };
+    if let Some(name) = value.strip_prefix("local:") {
+        FontSource::Local {
+            name: name.to_string(),
+        }
+    } else if let Some(rest) = value.strip_prefix("url:") {
+        let (url, format) = rest
+            .split_once('|')
+            .map(|(url, format)| {
+                (
+                    url.to_string(),
+                    (!format.is_empty()).then(|| format.to_string()),
+                )
+            })
+            .unwrap_or_else(|| (rest.to_string(), None));
+        FontSource::Url { url, format }
+    } else if let Some(rest) = value.strip_prefix("data:") {
+        let mut parts = rest.splitn(2, ':');
+        let format = parts.next().unwrap_or("truetype").to_string();
+        let data = parts.next().map(decode_hex_bytes).unwrap_or_default();
+        FontSource::Data { data, format }
+    } else {
+        FontSource::Local {
+            name: value.to_string(),
+        }
+    }
+}
+
+fn decode_hex_bytes(value: &str) -> Vec<u8> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len() / 2);
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        if let (Some(high), Some(low)) = (hex_value(bytes[index]), hex_value(bytes[index + 1])) {
+            decoded.push(high * 16 + low);
+        }
+        index += 2;
+    }
+    decoded
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn parse_cosine_window(node: Node) -> Result<Option<CosineWindow>> {
@@ -1030,17 +1768,45 @@ pub fn document_to_svg(doc: &QwenSvgDocument) -> String {
     String::from_utf8(writer.into_inner().into_inner()).unwrap()
 }
 
-fn write_code_image<W: std::io::Write>(
-    writer: &mut Writer<W>,
-    img: &CodeImage,
-) -> quick_xml::Result<()> {
-    write_code_image_with_marker(writer, img, "data-qwen-code-image")
+fn push_attr_escaped(elem: &mut BytesStart, key: &str, value: &str) {
+    // `push_attribute` already escapes string values.
+    elem.push_attribute((key, value));
 }
 
-fn write_code_image_with_marker<W: std::io::Write>(
+fn write_text_content_element<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    tag: &str,
+    content: &str,
+) -> quick_xml::Result<()> {
+    writer.write_event(Event::Start(BytesStart::new(tag)))?;
+    writer.write_event(Event::Text(BytesText::new(content)))?;
+    writer.write_event(Event::End(BytesEnd::new(tag)))?;
+    Ok(())
+}
+
+fn write_defs<W: std::io::Write>(writer: &mut Writer<W>, defs: &Defs) -> quick_xml::Result<()> {
+    if defs.linear_gradients.is_empty() && defs.radial_gradients.is_empty() {
+        return Ok(());
+    }
+
+    writer.write_event(Event::Start(BytesStart::new("defs")))?;
+    for grad in defs.linear_gradients.values() {
+        write_linear_gradient(writer, grad)?;
+    }
+    for grad in defs.radial_gradients.values() {
+        write_radial_gradient(writer, grad)?;
+    }
+    writer.write_event(Event::End(BytesEnd::new("defs")))?;
+    Ok(())
+}
+
+fn write_svg_root_start<W: std::io::Write>(
     writer: &mut Writer<W>,
     img: &CodeImage,
     marker: &str,
+    extra_attrs: &[(&str, String)],
+    title: Option<&str>,
+    description: Option<&str>,
 ) -> quick_xml::Result<()> {
     let mut svg_elem = BytesStart::new("svg");
     svg_elem.push_attribute(("xmlns", "http://www.w3.org/2000/svg"));
@@ -1056,26 +1822,56 @@ fn write_code_image_with_marker<W: std::io::Write>(
         .as_str(),
     ));
     svg_elem.push_attribute((marker, "true"));
+    if let Some(creator) = &img.metadata.creator {
+        push_attr_escaped(&mut svg_elem, "data-qwen-creator", creator);
+    }
+    if let Some(created) = &img.metadata.created {
+        push_attr_escaped(&mut svg_elem, "data-qwen-created", created);
+    }
+    if let Some(modified) = &img.metadata.modified {
+        push_attr_escaped(&mut svg_elem, "data-qwen-modified", modified);
+    }
+    for (key, value) in extra_attrs {
+        push_attr_escaped(&mut svg_elem, key, value);
+    }
     writer.write_event(Event::Start(svg_elem))?;
 
-    if !img.defs.linear_gradients.is_empty() || !img.defs.radial_gradients.is_empty() {
-        writer.write_event(Event::Start(BytesStart::new("defs")))?;
-        for grad in img.defs.linear_gradients.values() {
-            write_linear_gradient(writer, grad)?;
-        }
-        for grad in img.defs.radial_gradients.values() {
-            write_radial_gradient(writer, grad)?;
-        }
-        writer.write_event(Event::End(BytesEnd::new("defs")))?;
+    if let Some(title) = title {
+        write_text_content_element(writer, "title", title)?;
+    }
+    if let Some(description) = description {
+        write_text_content_element(writer, "desc", description)?;
     }
 
+    write_defs(writer, &img.defs)?;
+
     for layer in &img.layers {
-        if !layer.visible {
-            continue;
-        }
         write_layer(writer, layer)?;
     }
 
+    Ok(())
+}
+
+fn write_code_image<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    img: &CodeImage,
+) -> quick_xml::Result<()> {
+    write_code_image_with_marker(writer, img, "data-qwen-code-image")
+}
+
+fn write_code_image_with_marker<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    img: &CodeImage,
+    marker: &str,
+) -> quick_xml::Result<()> {
+    write_svg_root_start(
+        writer,
+        img,
+        marker,
+        &[],
+        img.metadata.title.as_deref(),
+        img.metadata.description.as_deref(),
+    )?;
     writer.write_event(Event::End(BytesEnd::new("svg")))?;
     Ok(())
 }
@@ -1083,8 +1879,16 @@ fn write_code_image_with_marker<W: std::io::Write>(
 fn write_layer<W: std::io::Write>(writer: &mut Writer<W>, layer: &Layer) -> quick_xml::Result<()> {
     let mut g = BytesStart::new("g");
     g.push_attribute(("id", layer.id.0.as_str()));
+    g.push_attribute(("data-qwen-layer", "true"));
+    push_attr_escaped(&mut g, "data-qwen-layer-name", &layer.name);
+    if layer.locked {
+        g.push_attribute(("data-qwen-layer-locked", "true"));
+    }
     if layer.opacity != 1.0 {
         g.push_attribute(("opacity", layer.opacity.to_string().as_str()));
+    }
+    if !layer.visible {
+        g.push_attribute(("display", "none"));
     }
     writer.write_event(Event::Start(g))?;
 
@@ -1443,6 +2247,12 @@ fn write_style_attributes<W: std::io::Write>(
     if let Some(clip) = &style.clip_path {
         elem.push_attribute(("clip-path", clip.as_str()));
     }
+    if let Some(mask) = &style.mask {
+        elem.push_attribute(("mask", mask.as_str()));
+    }
+    if let Some(filter) = &style.filter {
+        elem.push_attribute(("filter", filter.as_str()));
+    }
     Ok(())
 }
 
@@ -1460,10 +2270,7 @@ fn write_linear_gradient<W: std::io::Write>(
         "spreadMethod",
         format!("{:?}", grad.spread_method).to_lowercase().as_str(),
     ));
-    lg.push_attribute((
-        "gradientUnits",
-        format!("{:?}", grad.gradient_units).to_lowercase().as_str(),
-    ));
+    lg.push_attribute(("gradientUnits", gradient_units_attr(grad.gradient_units)));
     if grad.gradient_transform != Transform::identity() {
         let [a, b, c, d, e, f] = grad.gradient_transform.0;
         lg.push_attribute((
@@ -1504,10 +2311,7 @@ fn write_radial_gradient<W: std::io::Write>(
         "spreadMethod",
         format!("{:?}", grad.spread_method).to_lowercase().as_str(),
     ));
-    rg.push_attribute((
-        "gradientUnits",
-        format!("{:?}", grad.gradient_units).to_lowercase().as_str(),
-    ));
+    rg.push_attribute(("gradientUnits", gradient_units_attr(grad.gradient_units)));
     if grad.gradient_transform != Transform::identity() {
         let [a, b, c, d, e, f] = grad.gradient_transform.0;
         rg.push_attribute((
@@ -1529,18 +2333,476 @@ fn write_radial_gradient<W: std::io::Write>(
     Ok(())
 }
 
+fn gradient_units_attr(units: GradientUnits) -> &'static str {
+    match units {
+        GradientUnits::ObjectBoundingBox => "objectBoundingBox",
+        GradientUnits::UserSpaceOnUse => "userSpaceOnUse",
+    }
+}
+
+fn animated_attribute_name(attribute: &AnimatedAttribute) -> String {
+    let name = match attribute {
+        AnimatedAttribute::Transform => "transform",
+        AnimatedAttribute::Opacity => "opacity",
+        AnimatedAttribute::Fill => "fill",
+        AnimatedAttribute::Stroke => "stroke",
+        AnimatedAttribute::StrokeWidth => "stroke-width",
+        AnimatedAttribute::X => "x",
+        AnimatedAttribute::Y => "y",
+        AnimatedAttribute::Width => "width",
+        AnimatedAttribute::Height => "height",
+        AnimatedAttribute::Rx => "rx",
+        AnimatedAttribute::Ry => "ry",
+        AnimatedAttribute::Cx => "cx",
+        AnimatedAttribute::Cy => "cy",
+        AnimatedAttribute::R => "r",
+        AnimatedAttribute::Points => "points",
+        AnimatedAttribute::D => "d",
+        AnimatedAttribute::OffsetDistance => "offset-distance",
+        AnimatedAttribute::OffsetRotate => "offset-rotate",
+        AnimatedAttribute::Custom(name) => return name.clone(),
+    };
+    name.to_string()
+}
+
+fn fill_mode_name(fill: FillMode) -> &'static str {
+    match fill {
+        FillMode::None => "none",
+        FillMode::Forwards => "forwards",
+        FillMode::Backwards => "backwards",
+        FillMode::Both => "both",
+        FillMode::Remove => "remove",
+    }
+}
+
+fn step_position_name(position: StepPosition) -> &'static str {
+    match position {
+        StepPosition::JumpStart => "jump-start",
+        StepPosition::JumpEnd => "jump-end",
+        StepPosition::JumpNone => "jump-none",
+        StepPosition::JumpBoth => "jump-both",
+        StepPosition::Start => "start",
+        StepPosition::End => "end",
+    }
+}
+
+fn easing_to_string(easing: &EasingFunction) -> String {
+    match easing {
+        EasingFunction::Linear => "linear".to_string(),
+        EasingFunction::Ease => "ease".to_string(),
+        EasingFunction::EaseIn => "ease-in".to_string(),
+        EasingFunction::EaseOut => "ease-out".to_string(),
+        EasingFunction::EaseInOut => "ease-in-out".to_string(),
+        EasingFunction::CubicBezier(a, b, c, d) => {
+            format!("cubic-bezier({a}, {b}, {c}, {d})")
+        }
+        EasingFunction::Steps(count, position) => {
+            format!("steps({}, {})", count, step_position_name(*position))
+        }
+        EasingFunction::Custom(value) => value.clone(),
+    }
+}
+
+fn playback_direction_name(direction: PlaybackDirection) -> &'static str {
+    match direction {
+        PlaybackDirection::Normal => "normal",
+        PlaybackDirection::Reverse => "reverse",
+        PlaybackDirection::Alternate => "alternate",
+        PlaybackDirection::AlternateReverse => "alternate-reverse",
+    }
+}
+
+fn write_animation<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    animation: &Animation,
+) -> quick_xml::Result<()> {
+    let mut elem = BytesStart::new("animate");
+    elem.push_attribute(("id", animation.id.0.as_str()));
+    let target = if animation.target.0.starts_with('#') {
+        animation.target.0.clone()
+    } else {
+        format!("#{}", animation.target.0)
+    };
+    push_attr_escaped(&mut elem, "href", &target);
+    push_attr_escaped(
+        &mut elem,
+        "attributeName",
+        &animated_attribute_name(&animation.attribute),
+    );
+
+    match &animation.values {
+        AnimationValues::FromTo { from, to } => {
+            push_attr_escaped(&mut elem, "from", from);
+            push_attr_escaped(&mut elem, "to", to);
+        }
+        AnimationValues::Values { values } => {
+            if !values.is_empty() {
+                push_attr_escaped(&mut elem, "values", &values.join(";"));
+            }
+        }
+        AnimationValues::Keyframes { keyframes_ref } => {
+            push_attr_escaped(&mut elem, "keyframes", keyframes_ref);
+        }
+    }
+
+    elem.push_attribute(("begin", format!("{}s", animation.timing.begin).as_str()));
+    elem.push_attribute(("dur", format!("{}s", animation.timing.dur).as_str()));
+    if let Some(end) = animation.timing.end {
+        elem.push_attribute(("end", format!("{end}s").as_str()));
+    }
+    match animation.timing.repeat_count {
+        RepeatCount::Count(count) => {
+            elem.push_attribute(("repeatCount", count.to_string().as_str()));
+        }
+        RepeatCount::Indefinite => {
+            elem.push_attribute(("repeatCount", "indefinite"));
+        }
+    }
+    elem.push_attribute(("fill", fill_mode_name(animation.timing.fill)));
+    push_attr_escaped(
+        &mut elem,
+        "data-qwen-easing",
+        &easing_to_string(&animation.timing.easing),
+    );
+    elem.push_attribute((
+        "data-qwen-direction",
+        playback_direction_name(animation.timing.direction),
+    ));
+
+    writer.write_event(Event::Empty(elem))?;
+    Ok(())
+}
+
+fn write_keyframes<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    rules: &[KeyframeRule],
+) -> quick_xml::Result<()> {
+    if rules.is_empty() {
+        return Ok(());
+    }
+
+    let mut css = String::new();
+    for rule in rules {
+        css.push_str("@keyframes ");
+        css.push_str(&rule.name);
+        css.push_str(" {\n");
+        for keyframe in &rule.keyframes {
+            let percentage = keyframe.offset * 100.0;
+            let offset = if (percentage - percentage.round()).abs() < 0.001 {
+                format!("{}%", percentage.round() as i64)
+            } else {
+                format!("{percentage}%")
+            };
+            css.push_str(&format!("  {offset} {{\n"));
+            let mut properties: Vec<_> = keyframe.values.iter().collect();
+            properties.sort_by(|left, right| left.0.cmp(right.0));
+            for (property, value) in properties {
+                css.push_str(&format!("    {property}: {value};\n"));
+            }
+            if let Some(easing) = &keyframe.easing {
+                css.push_str(&format!(
+                    "    animation-timing-function: {};\n",
+                    easing_to_string(easing)
+                ));
+            }
+            css.push_str("  }\n");
+        }
+        css.push_str("}\n");
+    }
+
+    write_text_content_element(writer, "style", &css)?;
+    Ok(())
+}
+
 fn write_code_video<W: std::io::Write>(
     writer: &mut Writer<W>,
     vid: &CodeVideo,
 ) -> quick_xml::Result<()> {
-    write_code_image_with_marker(writer, &vid.base_image, "data-qwen-code-video")
+    let extra_attrs = vec![
+        ("data-qwen-fps", vid.timeline.fps.to_string()),
+        ("data-qwen-duration", vid.timeline.duration.to_string()),
+        (
+            "data-qwen-current-time",
+            vid.timeline.current_time.to_string(),
+        ),
+        ("data-qwen-loop-video", vid.metadata.loop_video.to_string()),
+        ("data-qwen-autoplay", vid.metadata.autoplay.to_string()),
+    ];
+    let title = vid
+        .metadata
+        .title
+        .as_deref()
+        .or(vid.base_image.metadata.title.as_deref());
+    let description = vid.metadata.description.as_deref().or(vid
+        .base_image
+        .metadata
+        .description
+        .as_deref());
+
+    write_svg_root_start(
+        writer,
+        &vid.base_image,
+        "data-qwen-code-video",
+        &extra_attrs,
+        title,
+        description,
+    )?;
+    for animation in &vid.animations {
+        write_animation(writer, animation)?;
+    }
+    write_keyframes(writer, &vid.keyframes)?;
+    writer.write_event(Event::End(BytesEnd::new("svg")))?;
+    Ok(())
+}
+
+fn text_direction_name(direction: TextDirection) -> &'static str {
+    match direction {
+        TextDirection::Ltr => "ltr",
+        TextDirection::Rtl => "rtl",
+        TextDirection::Ttb => "ttb",
+        TextDirection::Btt => "btt",
+    }
+}
+
+fn writing_mode_name(mode: WritingMode) -> &'static str {
+    match mode {
+        WritingMode::HorizontalTb => "horizontal-tb",
+        WritingMode::VerticalRl => "vertical-rl",
+        WritingMode::VerticalLr => "vertical-lr",
+        WritingMode::SidewaysRl => "sideways-rl",
+        WritingMode::SidewaysLr => "sideways-lr",
+    }
+}
+
+fn text_align_name(align: TextAlign) -> &'static str {
+    match align {
+        TextAlign::Left => "left",
+        TextAlign::Center => "center",
+        TextAlign::Right => "right",
+        TextAlign::Justify => "justify",
+        TextAlign::Start => "start",
+        TextAlign::End => "end",
+    }
+}
+
+fn vertical_align_name(align: VerticalAlign) -> &'static str {
+    match align {
+        VerticalAlign::Top => "top",
+        VerticalAlign::Middle => "middle",
+        VerticalAlign::Bottom => "bottom",
+        VerticalAlign::Baseline => "baseline",
+        VerticalAlign::TextTop => "text-top",
+        VerticalAlign::TextBottom => "text-bottom",
+    }
+}
+
+fn write_language_text_element<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    element: &TextElement,
+) -> quick_xml::Result<()> {
+    let mut text = BytesStart::new("text");
+    text.push_attribute(("id", element.id.0.as_str()));
+    text.push_attribute(("data-qwen-language-element", "true"));
+    if let Some(language) = &element.language {
+        push_attr_escaped(&mut text, "data-qwen-language", language);
+    }
+    text.push_attribute((
+        "data-qwen-direction",
+        text_direction_name(element.direction),
+    ));
+    text.push_attribute((
+        "data-qwen-writing-mode",
+        writing_mode_name(element.writing_mode),
+    ));
+    text.push_attribute(("x", element.layout.x.to_string().as_str()));
+    text.push_attribute(("y", element.layout.y.to_string().as_str()));
+    if let Some(width) = element.layout.width {
+        text.push_attribute(("width", width.to_string().as_str()));
+    }
+    if let Some(height) = element.layout.height {
+        text.push_attribute(("height", height.to_string().as_str()));
+    }
+    text.push_attribute((
+        "data-qwen-line-height",
+        element.layout.line_height.to_string().as_str(),
+    ));
+    text.push_attribute((
+        "letter-spacing",
+        element.layout.letter_spacing.to_string().as_str(),
+    ));
+    text.push_attribute((
+        "word-spacing",
+        element.layout.word_spacing.to_string().as_str(),
+    ));
+    text.push_attribute(("text-align", text_align_name(element.layout.text_align)));
+    text.push_attribute((
+        "vertical-align",
+        vertical_align_name(element.layout.vertical_align),
+    ));
+    write_style_attributes(writer, &mut text, &element.style)?;
+    writer.write_event(Event::Start(text))?;
+    writer.write_event(Event::Text(BytesText::new(&element.content)))?;
+    writer.write_event(Event::End(BytesEnd::new("text")))?;
+    Ok(())
+}
+
+fn write_glyph_path<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    glyph: &GlyphPath,
+) -> quick_xml::Result<()> {
+    let mut path = BytesStart::new("path");
+    path.push_attribute(("id", glyph.id.0.as_str()));
+    path.push_attribute(("data-qwen-glyph", "true"));
+    push_attr_escaped(&mut path, "data-qwen-char", &glyph.char);
+    path.push_attribute(("data-qwen-unicode", glyph.unicode.to_string().as_str()));
+    path.push_attribute(("d", path_data_to_string(&glyph.ink_path).as_str()));
+    if let Some(median) = &glyph.median_path {
+        path.push_attribute((
+            "data-qwen-median-path",
+            path_data_to_string(median).as_str(),
+        ));
+    }
+    path.push_attribute((
+        "data-qwen-advance-width",
+        glyph.advance_width.to_string().as_str(),
+    ));
+    path.push_attribute((
+        "data-qwen-advance-height",
+        glyph.advance_height.to_string().as_str(),
+    ));
+    path.push_attribute((
+        "data-qwen-bounds",
+        format!(
+            "{} {} {} {}",
+            glyph.bounds.x, glyph.bounds.y, glyph.bounds.width, glyph.bounds.height
+        )
+        .as_str(),
+    ));
+    writer.write_event(Event::Empty(path))?;
+    Ok(())
+}
+
+fn font_weight_name(weight: FontWeight) -> String {
+    match weight {
+        FontWeight::Thin => "thin".to_string(),
+        FontWeight::ExtraLight => "extra-light".to_string(),
+        FontWeight::Light => "light".to_string(),
+        FontWeight::Normal => "normal".to_string(),
+        FontWeight::Medium => "medium".to_string(),
+        FontWeight::SemiBold => "semi-bold".to_string(),
+        FontWeight::Bold => "bold".to_string(),
+        FontWeight::ExtraBold => "extra-bold".to_string(),
+        FontWeight::Black => "black".to_string(),
+        FontWeight::Weight(value) => value.to_string(),
+    }
+}
+
+fn font_style_name(style: FontStyle) -> &'static str {
+    match style {
+        FontStyle::Normal => "normal",
+        FontStyle::Italic => "italic",
+        FontStyle::Oblique => "oblique",
+    }
+}
+
+fn font_stretch_name(stretch: FontStretch) -> &'static str {
+    match stretch {
+        FontStretch::UltraCondensed => "ultra-condensed",
+        FontStretch::ExtraCondensed => "extra-condensed",
+        FontStretch::Condensed => "condensed",
+        FontStretch::SemiCondensed => "semi-condensed",
+        FontStretch::Normal => "normal",
+        FontStretch::SemiExpanded => "semi-expanded",
+        FontStretch::Expanded => "expanded",
+        FontStretch::ExtraExpanded => "extra-expanded",
+        FontStretch::UltraExpanded => "ultra-expanded",
+    }
+}
+
+fn font_source_to_attr(source: &FontSource) -> String {
+    match source {
+        FontSource::Local { name } => format!("local:{name}"),
+        FontSource::Url { url, format } => match format {
+            Some(format) => format!("url:{url}|{format}"),
+            None => format!("url:{url}"),
+        },
+        FontSource::Data { data, format } => {
+            let hex = data
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            format!("data:{format}:{hex}")
+        }
+    }
+}
+
+fn write_font_face<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    font: &FontFace,
+) -> quick_xml::Result<()> {
+    let mut face = BytesStart::new("font-face");
+    face.push_attribute(("id", font.id.0.as_str()));
+    push_attr_escaped(&mut face, "font-family", &font.family);
+    face.push_attribute(("font-weight", font_weight_name(font.weight).as_str()));
+    face.push_attribute(("font-style", font_style_name(font.style)));
+    face.push_attribute(("font-stretch", font_stretch_name(font.stretch)));
+    if let Some(range) = &font.unicode_range {
+        push_attr_escaped(&mut face, "unicode-range", range);
+    }
+    push_attr_escaped(
+        &mut face,
+        "data-qwen-font-src",
+        &font_source_to_attr(&font.src),
+    );
+    writer.write_event(Event::Empty(face))?;
+    Ok(())
 }
 
 fn write_code_language<W: std::io::Write>(
     writer: &mut Writer<W>,
     lang: &CodeLanguage,
 ) -> quick_xml::Result<()> {
-    write_code_image_with_marker(writer, &lang.base_image, "data-qwen-code-language")
+    let mut extra_attrs = Vec::new();
+    if let Some(primary) = &lang.metadata.primary_language {
+        extra_attrs.push(("data-qwen-primary-language", primary.clone()));
+    }
+    if !lang.metadata.languages.is_empty() {
+        extra_attrs.push(("data-qwen-languages", lang.metadata.languages.join(", ")));
+    }
+    extra_attrs.push((
+        "data-qwen-has-calligraphy",
+        lang.metadata.has_calligraphy.to_string(),
+    ));
+    let title = lang
+        .metadata
+        .title
+        .as_deref()
+        .or(lang.base_image.metadata.title.as_deref());
+    let description = lang.metadata.description.as_deref().or(lang
+        .base_image
+        .metadata
+        .description
+        .as_deref());
+
+    write_svg_root_start(
+        writer,
+        &lang.base_image,
+        "data-qwen-code-language",
+        &extra_attrs,
+        title,
+        description,
+    )?;
+    for element in &lang.text_elements {
+        write_language_text_element(writer, element)?;
+    }
+    for glyph in &lang.glyph_paths {
+        write_glyph_path(writer, glyph)?;
+    }
+    for font in &lang.font_faces {
+        write_font_face(writer, font)?;
+    }
+    writer.write_event(Event::End(BytesEnd::new("svg")))?;
+    Ok(())
 }
 
 fn write_code_audio<W: std::io::Write>(
@@ -1556,7 +2818,32 @@ fn write_code_audio<W: std::io::Write>(
     ));
     svg.push_attribute(("data-qwen-window-ms", audio.window_ms.to_string().as_str()));
     svg.push_attribute(("data-qwen-hop-ms", audio.hop_ms.to_string().as_str()));
+    if let Some(artist) = &audio.metadata.artist {
+        push_attr_escaped(&mut svg, "data-qwen-artist", artist);
+    }
+    if let Some(duration) = audio.metadata.duration {
+        svg.push_attribute(("data-qwen-duration", duration.to_string().as_str()));
+    }
+    if audio.metadata.channels != 0 {
+        svg.push_attribute((
+            "data-qwen-channels",
+            audio.metadata.channels.to_string().as_str(),
+        ));
+    }
+    if audio.metadata.bit_depth != 0 {
+        svg.push_attribute((
+            "data-qwen-bit-depth",
+            audio.metadata.bit_depth.to_string().as_str(),
+        ));
+    }
     writer.write_event(Event::Start(svg))?;
+
+    if let Some(title) = &audio.metadata.title {
+        write_text_content_element(writer, "title", title)?;
+    }
+    if let Some(description) = &audio.metadata.description {
+        write_text_content_element(writer, "desc", description)?;
+    }
 
     for cos in &audio.cosines {
         let mut cos_elem = BytesStart::new("cosine");
@@ -1632,152 +2919,303 @@ fn write_multimodal<W: std::io::Write>(
 // Path Data Parsing and Serialization
 // ========================================================================
 
-pub fn parse_path_data(s: &str) -> Result<PathData> {
-    let mut commands = Vec::new();
-    let mut chars = s.chars().peekable();
+struct PathScanner<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
 
-    fn parse_num(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<f32> {
-        while matches!(chars.peek(), Some(ch) if ch.is_whitespace() || *ch == ',') {
-            chars.next();
+impl<'a> PathScanner<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
         }
+    }
 
-        let mut num_str = String::new();
-        if matches!(chars.peek(), Some('+' | '-')) {
-            num_str.push(chars.next().unwrap());
-        }
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
 
-        let mut has_digits = false;
-        while let Some(&ch) = chars.peek() {
-            if ch.is_ascii_digit() {
-                has_digits = true;
-                num_str.push(chars.next().unwrap());
-            } else if ch == '.' {
-                num_str.push(chars.next().unwrap());
+    fn bump(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.pos += 1;
+        Some(byte)
+    }
+
+    fn skip_separators(&mut self) {
+        while let Some(byte) = self.peek() {
+            if byte.is_ascii_whitespace() || byte == b',' {
+                self.pos += 1;
             } else {
                 break;
             }
         }
+    }
 
-        if matches!(chars.peek(), Some('e' | 'E')) {
-            num_str.push(chars.next().unwrap());
-            if matches!(chars.peek(), Some('+' | '-')) {
-                num_str.push(chars.next().unwrap());
-            }
-            while let Some(&ch) = chars.peek() {
-                if ch.is_ascii_digit() {
-                    has_digits = true;
-                    num_str.push(chars.next().unwrap());
-                } else {
-                    break;
-                }
+    fn next_command(&mut self) -> Result<Option<u8>> {
+        self.skip_separators();
+        let Some(byte) = self.peek() else {
+            return Ok(None);
+        };
+        if byte.is_ascii_alphabetic() {
+            self.pos += 1;
+            Ok(Some(byte))
+        } else {
+            Err(ParseError::Parse(format!(
+                "Unexpected character '{}' in path data",
+                byte as char
+            )))
+        }
+    }
+
+    fn at_command_or_end(&mut self) -> bool {
+        self.skip_separators();
+        match self.peek() {
+            None => true,
+            Some(byte) => byte.is_ascii_alphabetic(),
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<f32> {
+        self.skip_separators();
+        let start = self.pos;
+
+        if matches!(self.peek(), Some(b'+' | b'-')) {
+            self.pos += 1;
+        }
+
+        let mut mantissa_digits = 0usize;
+        while matches!(self.peek(), Some(byte) if byte.is_ascii_digit()) {
+            self.pos += 1;
+            mantissa_digits += 1;
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            while matches!(self.peek(), Some(byte) if byte.is_ascii_digit()) {
+                self.pos += 1;
+                mantissa_digits += 1;
             }
         }
 
-        if !has_digits {
+        if mantissa_digits == 0 {
             return Err(ParseError::Parse("Invalid number in path data".to_string()));
         }
 
-        num_str
-            .parse()
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let mut exponent_digits = 0usize;
+            while matches!(self.peek(), Some(byte) if byte.is_ascii_digit()) {
+                self.pos += 1;
+                exponent_digits += 1;
+            }
+            if exponent_digits == 0 {
+                return Err(ParseError::Parse(
+                    "Invalid exponent in path data".to_string(),
+                ));
+            }
+        }
+
+        let token = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| ParseError::Parse("Invalid number in path data".to_string()))?;
+        token
+            .parse::<f32>()
             .map_err(|_| ParseError::Parse("Invalid number in path data".to_string()))
     }
 
-    while let Some(c) = chars.next() {
-        if c.is_whitespace() || c == ',' {
-            continue;
+    fn parse_flag(&mut self) -> Result<bool> {
+        self.skip_separators();
+        match self.bump() {
+            Some(b'0') => Ok(false),
+            Some(b'1') => Ok(true),
+            Some(other) => Err(ParseError::Parse(format!(
+                "Invalid arc flag '{}' in path data",
+                other as char
+            ))),
+            None => Err(ParseError::Parse(
+                "Missing arc flag in path data".to_string(),
+            )),
         }
+    }
+}
 
-        let relative = c.is_lowercase();
-        let cmd = c.to_ascii_uppercase();
+fn missing_parameters(command: u8) -> ParseError {
+    ParseError::Parse(format!(
+        "Command '{}' is missing parameters",
+        command as char
+    ))
+}
 
-        match cmd {
-            'M' => {
-                let x = parse_num(&mut chars)?;
-                let y = parse_num(&mut chars)?;
-                commands.push(PathCommand::Move { x, y, relative });
+pub fn parse_path_data(s: &str) -> Result<PathData> {
+    let mut commands = Vec::new();
+    let mut scanner = PathScanner::new(s);
+
+    while let Some(command) = scanner.next_command()? {
+        let relative = command.is_ascii_lowercase();
+        let upper = command.to_ascii_uppercase();
+
+        match upper {
+            b'M' => {
+                let mut first = true;
+                while !scanner.at_command_or_end() {
+                    let x = scanner.parse_number()?;
+                    let y = scanner.parse_number()?;
+                    if first {
+                        commands.push(PathCommand::Move { x, y, relative });
+                        first = false;
+                    } else {
+                        commands.push(PathCommand::Line { x, y, relative });
+                    }
+                }
+                if first {
+                    return Err(missing_parameters(upper));
+                }
             }
-            'L' => {
-                let x = parse_num(&mut chars)?;
-                let y = parse_num(&mut chars)?;
-                commands.push(PathCommand::Line { x, y, relative });
+            b'L' => {
+                let mut any = false;
+                while !scanner.at_command_or_end() {
+                    let x = scanner.parse_number()?;
+                    let y = scanner.parse_number()?;
+                    commands.push(PathCommand::Line { x, y, relative });
+                    any = true;
+                }
+                if !any {
+                    return Err(missing_parameters(upper));
+                }
             }
-            'H' => {
-                let x = parse_num(&mut chars)?;
-                commands.push(PathCommand::Horizontal { x, relative });
+            b'H' => {
+                let mut any = false;
+                while !scanner.at_command_or_end() {
+                    let x = scanner.parse_number()?;
+                    commands.push(PathCommand::Horizontal { x, relative });
+                    any = true;
+                }
+                if !any {
+                    return Err(missing_parameters(upper));
+                }
             }
-            'V' => {
-                let y = parse_num(&mut chars)?;
-                commands.push(PathCommand::Vertical { y, relative });
+            b'V' => {
+                let mut any = false;
+                while !scanner.at_command_or_end() {
+                    let y = scanner.parse_number()?;
+                    commands.push(PathCommand::Vertical { y, relative });
+                    any = true;
+                }
+                if !any {
+                    return Err(missing_parameters(upper));
+                }
             }
-            'C' => {
-                let x1 = parse_num(&mut chars)?;
-                let y1 = parse_num(&mut chars)?;
-                let x2 = parse_num(&mut chars)?;
-                let y2 = parse_num(&mut chars)?;
-                let x = parse_num(&mut chars)?;
-                let y = parse_num(&mut chars)?;
-                commands.push(PathCommand::Curve {
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    x,
-                    y,
-                    relative,
-                });
+            b'C' => {
+                let mut any = false;
+                while !scanner.at_command_or_end() {
+                    let x1 = scanner.parse_number()?;
+                    let y1 = scanner.parse_number()?;
+                    let x2 = scanner.parse_number()?;
+                    let y2 = scanner.parse_number()?;
+                    let x = scanner.parse_number()?;
+                    let y = scanner.parse_number()?;
+                    commands.push(PathCommand::Curve {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        x,
+                        y,
+                        relative,
+                    });
+                    any = true;
+                }
+                if !any {
+                    return Err(missing_parameters(upper));
+                }
             }
-            'S' => {
-                let x2 = parse_num(&mut chars)?;
-                let y2 = parse_num(&mut chars)?;
-                let x = parse_num(&mut chars)?;
-                let y = parse_num(&mut chars)?;
-                commands.push(PathCommand::SmoothCurve {
-                    x2,
-                    y2,
-                    x,
-                    y,
-                    relative,
-                });
+            b'S' => {
+                let mut any = false;
+                while !scanner.at_command_or_end() {
+                    let x2 = scanner.parse_number()?;
+                    let y2 = scanner.parse_number()?;
+                    let x = scanner.parse_number()?;
+                    let y = scanner.parse_number()?;
+                    commands.push(PathCommand::SmoothCurve {
+                        x2,
+                        y2,
+                        x,
+                        y,
+                        relative,
+                    });
+                    any = true;
+                }
+                if !any {
+                    return Err(missing_parameters(upper));
+                }
             }
-            'Q' => {
-                let x1 = parse_num(&mut chars)?;
-                let y1 = parse_num(&mut chars)?;
-                let x = parse_num(&mut chars)?;
-                let y = parse_num(&mut chars)?;
-                commands.push(PathCommand::Quadratic {
-                    x1,
-                    y1,
-                    x,
-                    y,
-                    relative,
-                });
+            b'Q' => {
+                let mut any = false;
+                while !scanner.at_command_or_end() {
+                    let x1 = scanner.parse_number()?;
+                    let y1 = scanner.parse_number()?;
+                    let x = scanner.parse_number()?;
+                    let y = scanner.parse_number()?;
+                    commands.push(PathCommand::Quadratic {
+                        x1,
+                        y1,
+                        x,
+                        y,
+                        relative,
+                    });
+                    any = true;
+                }
+                if !any {
+                    return Err(missing_parameters(upper));
+                }
             }
-            'T' => {
-                let x = parse_num(&mut chars)?;
-                let y = parse_num(&mut chars)?;
-                commands.push(PathCommand::SmoothQuadratic { x, y, relative });
+            b'T' => {
+                let mut any = false;
+                while !scanner.at_command_or_end() {
+                    let x = scanner.parse_number()?;
+                    let y = scanner.parse_number()?;
+                    commands.push(PathCommand::SmoothQuadratic { x, y, relative });
+                    any = true;
+                }
+                if !any {
+                    return Err(missing_parameters(upper));
+                }
             }
-            'A' => {
-                let rx = parse_num(&mut chars)?;
-                let ry = parse_num(&mut chars)?;
-                let x_axis_rotation = parse_num(&mut chars)?;
-                let large_arc = parse_num(&mut chars)? != 0.0;
-                let sweep = parse_num(&mut chars)? != 0.0;
-                let x = parse_num(&mut chars)?;
-                let y = parse_num(&mut chars)?;
-                commands.push(PathCommand::Arc {
-                    rx,
-                    ry,
-                    x_axis_rotation,
-                    large_arc,
-                    sweep,
-                    x,
-                    y,
-                    relative,
-                });
+            b'A' => {
+                let mut any = false;
+                while !scanner.at_command_or_end() {
+                    let rx = scanner.parse_number()?;
+                    let ry = scanner.parse_number()?;
+                    let x_axis_rotation = scanner.parse_number()?;
+                    let large_arc = scanner.parse_flag()?;
+                    let sweep = scanner.parse_flag()?;
+                    let x = scanner.parse_number()?;
+                    let y = scanner.parse_number()?;
+                    commands.push(PathCommand::Arc {
+                        rx,
+                        ry,
+                        x_axis_rotation,
+                        large_arc,
+                        sweep,
+                        x,
+                        y,
+                        relative,
+                    });
+                    any = true;
+                }
+                if !any {
+                    return Err(missing_parameters(upper));
+                }
             }
-            'Z' => commands.push(PathCommand::Close),
-            _ => return Err(ParseError::Parse(format!("Unknown path command: {}", cmd))),
+            b'Z' => commands.push(PathCommand::Close),
+            _ => {
+                return Err(ParseError::Parse(format!(
+                    "Unknown path command: {}",
+                    upper as char
+                )));
+            }
         }
     }
 
@@ -1788,9 +3226,6 @@ pub fn parse_path_data(s: &str) -> Result<PathData> {
 }
 
 pub fn path_data_to_string(data: &PathData) -> String {
-    if let Some(raw) = &data.raw {
-        return raw.clone();
-    }
     let mut s = String::new();
     for cmd in &data.commands {
         match cmd {

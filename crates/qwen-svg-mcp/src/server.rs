@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use qwen_svg_core::{
-    create_document, document_to_svg, parse_qwen_svg, CreateDocumentOptions, DocumentKind,
-    QwenSvgDocument,
+    create_document, document_to_svg, parse_qwen_svg, validate_create_options, validate_document,
+    CreateDocumentOptions, DocumentKind,
 };
 use rmcp::{
     model::{
@@ -102,12 +102,12 @@ impl ServerHandler for McpServer {
         match request.name.as_ref() {
             "create_svg" => {
                 let params: CreateSvgParams = parse_arguments(&request)?;
-                let result = create_svg(params)?;
+                let result = create_svg(params).await?;
                 Ok(CallToolResult::success(vec![Content::json(result)?]))
             }
             "validate_svg" => {
                 let params: ValidateSvgParams = parse_arguments(&request)?;
-                let result = validate_svg(params);
+                let result = validate_svg(params).await;
                 Ok(CallToolResult::success(vec![Content::json(result)?]))
             }
             name => Err(McpError::invalid_params(
@@ -135,7 +135,7 @@ fn parse_arguments<T: DeserializeOwned>(request: &CallToolRequestParam) -> Resul
     })
 }
 
-fn create_svg(params: CreateSvgParams) -> Result<CreateSvgResult, McpError> {
+async fn create_svg(params: CreateSvgParams) -> Result<CreateSvgResult, McpError> {
     let kind = match params.r#type.to_ascii_lowercase().as_str() {
         "image" => DocumentKind::Image,
         "video" => DocumentKind::Video,
@@ -156,30 +156,37 @@ fn create_svg(params: CreateSvgParams) -> Result<CreateSvgResult, McpError> {
         height: params.height,
         title: params.title,
         description: params.description,
+        language: params.language,
         duration: params.duration,
         fps: params.fps,
         sample_rate: params.sample_rate,
         window_ms: params.window_ms,
         hop_ms: params.hop_ms,
     };
-    let document = create_document(&options);
-
-    std::fs::write(&params.output, document_to_svg(&document)).map_err(|error| {
-        McpError::internal_error(
-            format!("Failed to write {}: {error}", params.output),
-            Some(serde_json::json!({ "file": params.output })),
-        )
+    validate_create_options(&options).map_err(|error| {
+        McpError::invalid_params(error, Some(serde_json::json!({ "type": params.r#type })))
     })?;
+    let document = create_document(&options);
+    let doc_type = document.kind_name().to_string();
+
+    tokio::fs::write(&params.output, document_to_svg(&document))
+        .await
+        .map_err(|error| {
+            McpError::internal_error(
+                format!("Failed to write {}: {error}", params.output),
+                Some(serde_json::json!({ "file": params.output })),
+            )
+        })?;
 
     Ok(CreateSvgResult {
         file: params.output,
-        r#type: params.r#type,
+        r#type: doc_type,
         success: true,
     })
 }
 
-fn validate_svg(params: ValidateSvgParams) -> ValidateSvgResult {
-    let content = match std::fs::read_to_string(&params.file) {
+async fn validate_svg(params: ValidateSvgParams) -> ValidateSvgResult {
+    let content = match tokio::fs::read_to_string(&params.file).await {
         Ok(content) => content,
         Err(error) => {
             return ValidateSvgResult {
@@ -193,13 +200,16 @@ fn validate_svg(params: ValidateSvgParams) -> ValidateSvgResult {
     };
 
     match parse_qwen_svg(&content) {
-        Ok(document) => ValidateSvgResult {
-            file: params.file,
-            valid: true,
-            doc_type: document_type(&document).to_string(),
-            errors: vec![],
-            warnings: vec![],
-        },
+        Ok(document) => {
+            let report = validate_document(&document, params.strict.unwrap_or(false));
+            ValidateSvgResult {
+                file: params.file,
+                valid: report.is_valid(),
+                doc_type: document.kind_name().to_string(),
+                errors: report.errors,
+                warnings: report.warnings,
+            }
+        }
         Err(error) => ValidateSvgResult {
             file: params.file,
             valid: false,
@@ -210,22 +220,13 @@ fn validate_svg(params: ValidateSvgParams) -> ValidateSvgResult {
     }
 }
 
-fn document_type(document: &QwenSvgDocument) -> &'static str {
-    match document {
-        QwenSvgDocument::Image(_) => "image",
-        QwenSvgDocument::Video(_) => "video",
-        QwenSvgDocument::Language(_) => "language",
-        QwenSvgDocument::Audio(_) => "audio",
-        QwenSvgDocument::MultiModal { .. } => "multimodal",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use qwen_svg_core::QwenSvgDocument;
 
-    #[test]
-    fn create_tool_writes_a_valid_document() {
+    #[tokio::test]
+    async fn create_tool_writes_a_valid_document() {
         let directory = tempfile::tempdir().expect("temporary directory should be created");
         let output = directory.path().join("created.svg");
         let params: CreateSvgParams = serde_json::from_value(serde_json::json!({
@@ -236,16 +237,19 @@ mod tests {
         }))
         .expect("parameters should deserialize");
 
-        let result = create_svg(params).expect("document should be created");
+        let result = create_svg(params)
+            .await
+            .expect("document should be created");
         assert!(result.success);
+        assert_eq!(result.r#type, "image");
         assert!(matches!(
             parse_qwen_svg(&std::fs::read_to_string(output).expect("file should exist")),
             Ok(QwenSvgDocument::Image(_))
         ));
     }
 
-    #[test]
-    fn validate_tool_reports_invalid_documents() {
+    #[tokio::test]
+    async fn validate_tool_reports_invalid_documents() {
         let directory = tempfile::tempdir().expect("temporary directory should be created");
         let output = directory.path().join("invalid.svg");
         std::fs::write(&output, "<html />").expect("fixture should be written");
@@ -253,7 +257,8 @@ mod tests {
         let result = validate_svg(ValidateSvgParams {
             file: output.to_string_lossy().into_owned(),
             strict: Some(false),
-        });
+        })
+        .await;
 
         assert!(!result.valid);
         assert_eq!(result.doc_type, "unknown");

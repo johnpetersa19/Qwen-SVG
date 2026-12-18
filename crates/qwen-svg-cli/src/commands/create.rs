@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 use color_eyre::Result;
-use qwen_svg_core::{create_document, document_to_svg, CreateDocumentOptions, DocumentKind};
+use qwen_svg_core::{
+    create_document, document_to_svg, validate_create_options, CreateDocumentOptions, DocumentKind,
+};
 use tracing::info;
 
 use crate::output::OutputFormat;
@@ -51,6 +53,10 @@ pub struct CreateArgs {
     #[arg(long)]
     pub description: Option<String>,
 
+    /// Primary language (BCP 47) for text/language documents.
+    #[arg(long)]
+    pub language: Option<String>,
+
     /// Video duration in seconds.
     #[arg(long, default_value = "5.0")]
     pub duration: f32,
@@ -89,29 +95,32 @@ pub fn create_command(args: CreateArgs, output_format: OutputFormat) -> Result<(
         height: args.height,
         title: args.title,
         description: args.description,
+        language: args.language,
         duration: args.duration,
         fps: args.fps,
         sample_rate: args.sample_rate,
         window_ms: args.window_ms,
         hop_ms: args.hop_ms,
     };
+    validate_create_options(&options).map_err(|error| color_eyre::eyre::eyre!(error))?;
     let document = create_document(&options);
 
     std::fs::write(&args.output, document_to_svg(&document))?;
+    let doc_type = document.kind_name();
 
     match output_format {
-        OutputFormat::Text => println!("Created: {}", args.output.display()),
+        OutputFormat::Text => println!("Created: {} ({doc_type})", args.output.display()),
         OutputFormat::Json => {
             let result = serde_json::json!({
                 "file": args.output,
-                "type": format!("{:?}", args.r#type),
+                "type": doc_type,
             });
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         OutputFormat::Yaml => {
             let result = serde_json::json!({
                 "file": args.output,
-                "type": format!("{:?}", args.r#type),
+                "type": doc_type,
             });
             println!("{}", serde_yaml::to_string(&result)?);
         }

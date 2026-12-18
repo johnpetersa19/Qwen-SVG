@@ -30,6 +30,21 @@ pub enum ExtractWhat {
     Layers,
 }
 
+impl ExtractWhat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Paths => "paths",
+            Self::Gradients => "gradients",
+            Self::Text => "text",
+            Self::Animations => "animations",
+            Self::Audio => "audio",
+            Self::Fonts => "fonts",
+            Self::Layers => "layers",
+        }
+    }
+}
+
 /// Arguments accepted by `qwen-svg extract`.
 #[derive(Debug, Args)]
 pub struct ExtractArgs {
@@ -57,22 +72,22 @@ pub fn extract_command(args: ExtractArgs, output_format: OutputFormat) -> Result
     match output_format {
         OutputFormat::Text => {
             println!(
-                "Would extract {:?} to {}",
-                args.what,
+                "Would extract {} to {}",
+                args.what.as_str(),
                 args.output_dir.display()
             )
         }
         OutputFormat::Json => {
             let result = serde_json::json!({
                 "outputDir": args.output_dir,
-                "what": format!("{:?}", args.what),
+                "what": args.what.as_str(),
             });
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         OutputFormat::Yaml => {
             let result = serde_json::json!({
                 "outputDir": args.output_dir,
-                "what": format!("{:?}", args.what),
+                "what": args.what.as_str(),
             });
             println!("{}", serde_yaml::to_string(&result)?);
         }

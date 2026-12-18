@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 use color_eyre::Result;
-use qwen_svg_core::{parse_qwen_svg, QwenSvgDocument};
+use qwen_svg_core::{parse_qwen_svg, validate_document};
 use serde::Serialize;
 use tracing::info;
 
@@ -34,16 +34,6 @@ struct ValidationResult {
     doc_type: String,
 }
 
-fn document_type(document: &QwenSvgDocument) -> &'static str {
-    match document {
-        QwenSvgDocument::Image(_) => "image",
-        QwenSvgDocument::Video(_) => "video",
-        QwenSvgDocument::Language(_) => "language",
-        QwenSvgDocument::Audio(_) => "audio",
-        QwenSvgDocument::MultiModal { .. } => "multimodal",
-    }
-}
-
 /// Validates one or more Qwen-SVG files.
 pub fn validate_command(args: ValidateArgs, output_format: OutputFormat) -> Result<()> {
     info!("Validating {} file(s)", args.inputs.len());
@@ -51,27 +41,39 @@ pub fn validate_command(args: ValidateArgs, output_format: OutputFormat) -> Resu
     let mut results = Vec::with_capacity(args.inputs.len());
 
     for input in &args.inputs {
-        let svg_content = std::fs::read_to_string(input)?;
-        let result = match parse_qwen_svg(&svg_content) {
-            Ok(document) => ValidationResult {
-                file: input.clone(),
-                valid: true,
-                errors: vec![],
-                warnings: vec![],
-                doc_type: document_type(&document).to_string(),
-            },
+        let result = match std::fs::read_to_string(input) {
             Err(error) => ValidationResult {
                 file: input.clone(),
                 valid: false,
-                errors: vec![error.to_string()],
+                errors: vec![format!("failed to read input: {error}")],
                 warnings: vec![],
                 doc_type: "unknown".to_string(),
+            },
+            Ok(svg_content) => match parse_qwen_svg(&svg_content) {
+                Ok(document) => {
+                    let report = validate_document(&document, args.strict);
+                    ValidationResult {
+                        file: input.clone(),
+                        valid: report.is_valid(),
+                        errors: report.errors,
+                        warnings: report.warnings,
+                        doc_type: document.kind_name().to_string(),
+                    }
+                }
+                Err(error) => ValidationResult {
+                    file: input.clone(),
+                    valid: false,
+                    errors: vec![error.to_string()],
+                    warnings: vec![],
+                    doc_type: "unknown".to_string(),
+                },
             },
         };
         results.push(result);
     }
 
     let valid_count = results.iter().filter(|result| result.valid).count();
+    let invalid_count = results.len() - valid_count;
 
     match output_format {
         OutputFormat::Text => {
@@ -80,6 +82,9 @@ pub fn validate_command(args: ValidateArgs, output_format: OutputFormat) -> Resu
                     println!("✓ {} ({})", result.file.display(), result.doc_type);
                 } else {
                     println!("✗ {} - {}", result.file.display(), result.errors.join(", "));
+                }
+                for warning in &result.warnings {
+                    println!("  warning: {warning}");
                 }
             }
             println!(
@@ -94,6 +99,13 @@ Valid: {valid_count}/{}",
 
     if let Some(report_path) = args.report {
         std::fs::write(report_path, serde_json::to_string_pretty(&results)?)?;
+    }
+
+    if invalid_count > 0 {
+        return Err(color_eyre::eyre::eyre!(
+            "{invalid_count} of {} file(s) failed validation",
+            results.len()
+        ));
     }
 
     Ok(())

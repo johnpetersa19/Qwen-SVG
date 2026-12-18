@@ -32,6 +32,8 @@ pub struct CreateDocumentOptions {
     pub title: Option<String>,
     /// Optional description metadata.
     pub description: Option<String>,
+    /// Optional primary language (BCP 47) for text/language documents.
+    pub language: Option<String>,
     /// Video duration in seconds.
     pub duration: f32,
     /// Video frames per second.
@@ -52,6 +54,7 @@ impl Default for CreateDocumentOptions {
             height: 512,
             title: None,
             description: None,
+            language: None,
             duration: 5.0,
             fps: 30,
             sample_rate: 16_000,
@@ -59,6 +62,44 @@ impl Default for CreateDocumentOptions {
             hop_ms: 32.0,
         }
     }
+}
+
+/// Validates creation options before building a document.
+pub fn validate_create_options(options: &CreateDocumentOptions) -> Result<(), String> {
+    if options.width == 0 {
+        return Err("width must be greater than zero".to_string());
+    }
+    if options.height == 0 {
+        return Err("height must be greater than zero".to_string());
+    }
+
+    match options.kind {
+        DocumentKind::Video => {
+            if !options.duration.is_finite() || options.duration <= 0.0 {
+                return Err("duration must be greater than zero".to_string());
+            }
+            if options.fps == 0 {
+                return Err("fps must be greater than zero".to_string());
+            }
+        }
+        DocumentKind::Audio => {
+            if options.sample_rate == 0 {
+                return Err("sample_rate must be greater than zero".to_string());
+            }
+            if !options.window_ms.is_finite() || options.window_ms <= 0.0 {
+                return Err("window_ms must be greater than zero".to_string());
+            }
+            if !options.hop_ms.is_finite() || options.hop_ms <= 0.0 {
+                return Err("hop_ms must be greater than zero".to_string());
+            }
+            if options.hop_ms > options.window_ms {
+                return Err("hop_ms must not exceed window_ms".to_string());
+            }
+        }
+        _ => {}
+    }
+
+    Ok(())
 }
 
 /// Creates a document from normalized creation options.
@@ -81,9 +122,9 @@ pub fn create_document(options: &CreateDocumentOptions) -> QwenSvgDocument {
                 base_image: create_image(options),
                 ..CodeLanguage::default()
             };
-            if let Some(title) = &options.title {
-                language.metadata.primary_language = Some(title.clone());
-            }
+            language.metadata.primary_language = options.language.clone();
+            language.metadata.title = options.title.clone();
+            language.metadata.description = options.description.clone();
             QwenSvgDocument::Language(language)
         }
         DocumentKind::Audio => {
@@ -94,6 +135,7 @@ pub fn create_document(options: &CreateDocumentOptions) -> QwenSvgDocument {
                 ..CodeAudio::default()
             };
             audio.metadata.title = options.title.clone();
+            audio.metadata.description = options.description.clone();
             QwenSvgDocument::Audio(audio)
         }
         DocumentKind::Multimodal => QwenSvgDocument::MultiModal {

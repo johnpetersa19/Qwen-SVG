@@ -84,6 +84,8 @@ async fn main() -> Result<()> {
 
     tracing_subscriber::fmt()
         .with_env_filter(format!("qwen_svg_cli={level},qwen_svg_core={level}"))
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
         .init();
 
     match cli.command {

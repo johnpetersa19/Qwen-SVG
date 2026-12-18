@@ -28,6 +28,9 @@ pub struct CreateSvgParams {
     /// Description
     pub description: Option<String>,
 
+    /// Primary language (BCP 47) for text/language documents
+    pub language: Option<String>,
+
     /// For video: duration in seconds
     #[serde(default = "default_duration")]
     pub duration: f32,

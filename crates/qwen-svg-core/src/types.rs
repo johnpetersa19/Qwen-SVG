@@ -126,7 +126,7 @@ pub enum Paint {
 }
 
 /// Style properties for SVG elements
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[ts(export)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Style {
@@ -144,6 +144,27 @@ pub struct Style {
     pub clip_path: Option<String>,
     pub mask: Option<String>,
     pub filter: Option<String>,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            fill: Paint::None,
+            stroke: Paint::None,
+            stroke_width: 1.0,
+            stroke_linecap: LineCap::Butt,
+            stroke_linejoin: LineJoin::Miter,
+            stroke_dasharray: Vec::new(),
+            stroke_dashoffset: 0.0,
+            opacity: 1.0,
+            fill_opacity: 1.0,
+            stroke_opacity: 1.0,
+            transform: Transform::identity(),
+            clip_path: None,
+            mask: None,
+            filter: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema, Default)]
@@ -928,6 +949,8 @@ pub struct LanguageMetadata {
     pub primary_language: Option<String>,
     pub languages: Vec<String>,
     pub has_calligraphy: bool,
+    pub title: Option<String>,
+    pub description: Option<String>,
 }
 
 /// ========================================================================
@@ -986,6 +1009,7 @@ pub struct BandBin {
 #[serde(rename_all = "camelCase")]
 pub struct AudioMetadata {
     pub title: Option<String>,
+    pub description: Option<String>,
     pub artist: Option<String>,
     pub duration: Option<f32>,
     pub channels: u8,
@@ -1013,6 +1037,17 @@ pub enum QwenSvgDocument {
 }
 
 impl QwenSvgDocument {
+    /// Canonical lowercase name of the document modality.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            QwenSvgDocument::Image(_) => "image",
+            QwenSvgDocument::Video(_) => "video",
+            QwenSvgDocument::Language(_) => "language",
+            QwenSvgDocument::Audio(_) => "audio",
+            QwenSvgDocument::MultiModal { .. } => "multimodal",
+        }
+    }
+
     pub fn to_svg(&self) -> String {
         crate::svg_parser::document_to_svg(self)
     }
