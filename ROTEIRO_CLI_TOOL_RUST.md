@@ -8,19 +8,22 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 
 ---
 
-## ✅ Auditoria — 18/12/2026
+## ✅ Auditoria — 18/12/2026 (v4.0)
 
 ### Resumo do estado real
 | Métrica | Valor |
 |---------|-------|
 | Crates no workspace | 4 (`qwen-svg-core`, `qwen-svg-cli`, `qwen-svg-mcp`, `qwen-svg-gtk`) |
 | Arquivos Rust | 26 |
-| Linhas de código Rust | ~5 600 |
-| Testes totais | 82 (59 unit + 18 integration + 3 MCP + 2 CLI e2e) |
+| Linhas de código Rust | 8 076 |
+| Maior arquivo | `crates/qwen-svg-core/src/svg_parser.rs` (3 768 linhas) |
+| Bindings TypeScript | 72 arquivos `.ts` em `crates/qwen-svg-core/bindings/` |
+| Testes totais | 95 (72 unit + 18 integration + 3 MCP + 2 CLI e2e) |
 | `cargo fmt --check` | ✅ passa |
 | `cargo check --workspace --all-targets` | ✅ passa |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✅ passa |
-| `cargo test --workspace --all-targets` | ✅ 82 passed |
+| `cargo test --workspace --all-targets` | ✅ 95 passed |
+| Último commit | `9d4ceec` (branch `rust-cli`) |
 
 ### O que **já está implementado** (Fase 1 completa + Fase 2 bugs corrigidos + parte da Fase 6)
 
@@ -29,49 +32,78 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 - ✅ Elementos SVG: `Path`, `Rect`, `Circle`, `Ellipse`, `Polygon`, `Polyline`, `Line`, `Group`, `Text`, `TSpan`, `TextPath`, `Use`, `Image`
 - ✅ Path data estruturado: `PathCommand` (M, L, H, V, C, S, Q, T, A, Z) + parser/serializer robusto (coordenadas implícitas, flags compactas de arco, expoentes válidos)
 - ✅ Gradientes (linear/radial), `Defs`, `Layer`, `Style`, `Paint`, `Color`, `Transform`, `ViewBox`
-- ✅ Metadados por modalidade + `ElementId` tipado
-- ✅ Parser SVG → AST (`parse_qwen_svg`) usando `roxmltree`
-- ✅ Serializer AST → SVG (`document_to_svg`) usando `quick-xml`
+- ✅ `Defs` completo com 6 coleções: `linear_gradients`, `radial_gradients`, `clip_paths`, `masks`, `filters`, `patterns` — **todas com parse e serialize**
+- ✅ `BlendMode` serializado em kebab-case SVG (`color-dodge`, `color-burn`, `hard-light`, `soft-light`)
+- ✅ Metadados por modalidade + `ElementId` tipado (geração lazy no parser)
+- ✅ Metadados completos de imagem/vídeo/linguagem/áudio (title, description, creator, created, modified, artist, duration, channels, bit_depth, primary_language, languages, has_calligraphy)
+- ✅ `CodeVideo` (animations, keyframes, timeline, metadata), `CodeLanguage` (text_elements, glyph_paths, font_faces, metadata) e `CodeAudio` (metadata, script) preservados no round-trip
+- ✅ Parser SVG → AST (`parse_qwen_svg`) usando `roxmltree` 0.12
+- ✅ Serializer AST → SVG (`document_to_svg`) usando `quick-xml` 0.31
 - ✅ Marcadores de modalidade (`data-qwen-code-*`) preservados no round-trip
+- ✅ **Layers marcadas** (`data-qwen-layer="true"`) com name/locked/visible preservados; layers invisíveis (`display="none"`) preservadas, com precedência style > atributo
 - ✅ Criação normalizada de documentos (`create_document`, `CreateDocumentOptions`, `DocumentKind`)
 - ✅ Suporte a multimodal (vários documentos dentro de um `<svg>` wrapper)
-- ✅ Exportação TypeScript via `ts-rs` (59 tipos exportados)
+- ✅ Exportação TypeScript via `ts-rs` (72 arquivos `.ts` em `bindings/`)
 - ✅ JSON Schema via `schemars` para MCP
-- ✅ **Validação semântica centralizada** (`validation.rs`: `ValidationReport`, `validate_document(doc, strict)`)
-- ✅ **Layers marcadas** (`data-qwen-layer="true"`) com name/locked/visible preservados no round-trip
-- ✅ **gradientUnits** serializa camelCase explícito (`objectBoundingBox`/`userSpaceOnUse`)
+- ✅ **Validação semântica centralizada** (`validation.rs`: `ValidationReport`, `validate_document(doc, strict)`) com checagem de IDs duplicados e referências de gradiente/pattern/use/textPath/clip/mask/filter/animações
+- ✅ **gradientUnits** serializa camelCase explícito; demais atributos compostos via helpers explícitos (`*_units_attr`)
+- ✅ `parse_transform` completo (matrix/translate/scale/rotate/skewX/skewY), `parse_view_box`/`parse_length` robustos
+- ✅ `PathData.raw` ignorado na serialização (`commands` é a fonte de verdade)
+- ✅ Fallback de `width`/`height` a partir do `viewBox` quando ausentes
+- ✅ Decoder Web Audio (`assets/audio_decoder.js`) corrigido (fase fixa por bin, janela Hann, overlap-add normalizado, reutilização de `AudioContext`)
 
 #### qwen-svg-cli
 - ✅ Binário `qwen-svg` com `clap` 4.5 (derive, env, string, wrap_help)
 - ✅ Arquitetura modular: `main.rs` só faz parsing/dispatch; cada comando em `src/commands/`
 - ✅ Comandos implementados:
   - `create` — image/video/text/audio/multimodal com metadados (**aceita `--language`**)
-  - `edit` — **exige operações (`--op`/`--ops-file`), não sobrescreve sem elas**
+  - `edit` — **exige operações (`--op`/`--ops-file`), não sobrescreve sem elas**; execução real é stub `bail!("not implemented yet")`
   - `validate` — valida 1+ arquivos, relatório JSON/YAML/texto, **`--strict` funcional, exit code ≠0 se inválido, captura erro de I/O por arquivo, imprime warnings**
   - `render` — **stub explícito sem stdout poluído e sem gravar placeholder**
-  - `extract` — stub (JSON lowercase)
-  - `compose` — stub (JSON lowercase)
+  - `extract` — stub explícito (`bail!("not implemented yet")`)
+  - `compose` — stub explícito (`bail!("not implemented yet")`)
   - `mcp` — inicia servidor MCP (stdio/HTTP/SSE)
   - `completions` — bash/zsh/fish/powershell/elvish
-- ✅ Formato de saída compartilhado (`--output-format text|json|yaml`)
+- ✅ Formato de saída compartilhado (`--output-format text|json|yaml`) com `serde_yaml`
 - ✅ Argumento `--output` reservado para caminho de arquivo; `--output-format` para formato da resposta
 - ✅ Testes e2e: create+validate, JSON output
-- ✅ **Saída JSON/YAML padronizada com `type` lowercase via `kind_name()`**
+- ✅ **Saída JSON/YAML padronizada com `type` lowercase via `QwenSvgDocument::kind_name()`**
 
 #### qwen-svg-mcp
 - ✅ Servidor MCP com transporte **stdio** (feature `transport-io` do `rmcp` 0.2)
 - ✅ Protocolo: `initialize`, `tools/list`, `tools/call`
-- ✅ Ferramentas expostas:
-  - `create_svg` — cria documento no FS (**async com `tokio::fs`, aceita `language`**)
-  - `validate_svg` — valida arquivo no FS (**async, `--strict`, validação semântica do core**)
+- ✅ Ferramentas expostas: `create_svg` (async com `tokio::fs`), `validate_svg` (async, `--strict`, validação semântica do core)
 - ✅ Schemas JSON auto-gerados via `schemars::schema_for!`
 - ✅ Binário independente `qwen-svg-mcp` + integração via `qwen-svg mcp --transport stdio`
 - ✅ Testes unitários: create, validate, schema generation
 - ✅ **Case JSON lowercase/canônico, usa `QwenSvgDocument::kind_name()`, remove `document_type` duplicado**
+- ✅ Tracing em stderr com ANSI desligado (não quebra stdio)
 
 #### qwen-svg-gtk
 - ✅ Compila sem erros (usa `gio::prelude::ApplicationExtManual` para `run()`)
 - ✅ Estrutura Adwaita preservada (`QwenSvgApplication`, `QwenSvgWindow`)
+- 🟡 Ainda usa o boilerplate `org.gnome.Example` — ver Pendências Estruturais
+- ❌ **Não usa `qwen-svg-core`** — workspace member, mas sem dependência real ainda
+
+---
+
+## 🧱 Pré-Fase 3 (obrigatória, antes de `edit`/`render` reais)
+
+Antes de entregar a Fase 3, três itens devem entrar como pré-requisito — eles eliminam refatoração dolorosa depois:
+
+| # | Item | Por quê | Arquivos afetados |
+|---|------|--------|-------------------|
+| 3.1-Pré | **CI mínimo** (`.github/workflows/ci.yml`) — job separado para GTK4 vs. core/cli/mcp, rodando `fmt`, `clippy`, `test` a cada push/PR | Protege os 95+ testes desde agora, sem depender da Fase 9 | `.github/workflows/ci.yml` (criar) |
+| 3.2-Pré | **Modularizar `svg_parser.rs` (3 768 linhas) + atualizar `roxmltree` 0.12 → 0.21** antes de mexer na AST | Evita 5 módulos novos (`edit.rs`, `render.rs`, `video.rs`...) em cima de um monolito | `core/src/parser/*`, `core/src/serializer/*` (criar), `svg_parser.rs` (remover/compat), `Cargo.toml` (`roxmltree = "0.21"`) |
+| 3.3-Pré | **Unificar `EditOperation` no `qwen-svg-core`** (`core/src/edit.rs`) com `Serialize/Deserialize/JsonSchema/TS` | Hoje a CLI tem um `ValueEnum` sem payload e o MCP tem outro `EditOperation` estruturado — divergência de contrato | `core/src/edit.rs` (criar), `cli/commands/edit.rs`, `mcp/tools.rs`, `mcp/server.rs`, `cli/commands/mcp.rs` |
+| 3.4-Pré | **Trim de features tokio**: `full` → `rt-multi-thread, macros, fs, io-std, signal, net` (ou subset) | Reduz tempo de compilação e tamanho do binário | `Cargo.toml` (workspace), `crates/*/Cargo.toml` |
+| 3.5-Pré | **MCP incremental por fase** (ver Fase 7) | Produto utilizável por Claude/Cursor já na Semana 3 | `mcp/tools.rs`, `mcp/server.rs`, `mcp/main.rs`, `cli/commands/mcp.rs` |
+
+**Tasks pré-Fase 3:**
+- 3.1-Pré: criar `.github/workflows/ci.yml` com 2 jobs (`core-cli-mcp` sem GTK; `gtk4` com deps do sistema), 1 a cada push/PR, parametrize por runner ubuntu-latest/macos-latest/windows-latest.
+- 3.2-Pré: dividir `svg_parser.rs` em `core/src/parser/` (módulos por elemento/defs/style/path/transform/layers) e `core/src/serializer/` (escrita + `write_defs` etc.), **mantendo API pública** (`parse_qwen_svg`, `document_to_svg`, `parse_path_data`, `path_data_to_string`) para não quebrar consumidores; atualizar `roxmltree` para 0.21 e ajustar a API (`Attribute::position` removido, `Node::attribute` case-insensitive, etc.). Validar os 95 testes.
+- 3.3-Pré: mover `EditOperation` para `qwen-svg-core/src/edit.rs` com `Serialize/Deserialize/TS/JsonSchema` (mesmo shape do enum do MCP em `tools.rs`), usar o mesmo tipo em `--ops-file`/`--ops-json` (CLI) e `edit_svg` (MCP). Remover `ValueEnum` local da CLI ou mapear `--op` para o enum do core com payloads opcionais.
+- 3.4-Pré: substituir `features = ["full", "tracing"]` por feature sets enxutas; confirmar que `cargo check --workspace --all-targets` passa.
 
 ---
 
@@ -80,42 +112,62 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 ```
 qwen-svg/
 ├── Cargo.toml                         # Workspace Cargo (resolver = "2")
-├── crates/
-│   ├── qwen-svg-core/
-│   │   ├── src/lib.rs                 # Re-exports públicos
-│   │   ├── src/types.rs               # Tipos multimodais (CodeImage, Video, Language, Audio, Element, PathData, etc.)
-│   │   ├── src/document.rs            # create_document, CreateDocumentOptions, DocumentKind
-│   │   ├── src/svg_parser.rs          # parse_qwen_svg, document_to_svg, parse_path_data, path_data_to_string
-│   │   ├── src/validation.rs          # ValidationReport, validate_document (NOVO)
-│   │   └── tests/svg_parser.rs        # 18 testes de integração (round-trip, modality markers, path parsing, validation)
-│   ├── qwen-svg-cli/
-│   │   ├── src/main.rs                # Parsing, logging, dispatch (107 linhas)
-│   │   ├── src/output.rs              # OutputFormat enum
-│   │   └── src/commands/              # Um módulo por comando
-│   │       ├── create.rs      (121 linhas)
-│   │       ├── edit.rs        (118 linhas)
-│   │       ├── validate.rs    (100 linhas)
-│   │       ├── render.rs      (169 linhas)
-│   │       ├── extract.rs     (82 linhas)
-│   │       ├── compose.rs     (71 linhas)
-│   │       └── mcp.rs         (49 linhas)
-│   │   └── tests/cli.rs       # 2 testes e2e
-│   ├── qwen-svg-mcp/
-│   │   ├── src/lib.rs
-│   │   ├── src/main.rs                # Binário stdio
-│   │   ├── src/server.rs              # ServerHandler + tools (269 linhas)
-│   │   └── src/tools.rs               # Parâmetros/resultados + schemas
-│   └── qwen-svg-gtk/
-│       └── src/                       # App GTK4/Adwaita (inalterada funcionalmente)
+├── Cargo.lock
+├── COPYING                            # GPL-3.0-or-later
+├── meson.build                        # Build GTK/Flatpak existente
+├── org.gnome.Example.json             # Manifest Flatpak (boilerplate a renomear)
+├── data/                              # desktop/gschema/metainfo/service/ícones (boilerplate)
+├── po/                                # Traduções (LINGUAS, POTFILES.in, meson.build)
 ├── .gitignore
 ├── README.md
-└── ROTEIRO_CLI_TOOL_RUST.md
+├── ROTEIRO_CLI_TOOL_RUST.md
+└── crates/
+    ├── qwen-svg-core/
+    │   ├── Cargo.toml
+    │   ├── bindings/                  # 72 tipos TypeScript exportados via ts-rs
+    │   ├── assets/audio_decoder.js    # Decoder Web Audio
+    │   ├── src/lib.rs                 # Re-exports públicos
+    │   ├── src/types.rs               # Tipos multimodais (1 225 linhas)
+    │   ├── src/document.rs            # create_document, CreateDocumentOptions, DocumentKind (173)
+    │   ├── src/svg_parser.rs          # Parser + serializer + path data (3 768)
+    │   ├── src/validation.rs          # ValidationReport, validate_document (370)
+    │   └── tests/svg_parser.rs        # 18 testes de integração (857)
+    ├── qwen-svg-cli/
+    │   ├── Cargo.toml
+    │   ├── src/main.rs                # Parsing, logging, dispatch (109)
+    │   ├── src/output.rs              # OutputFormat (14)
+    │   ├── src/commands/              # Um módulo por comando
+    │   │   ├── mod.rs               (9)
+    │   │   ├── create.rs            (130)
+    │   │   ├── edit.rs              (103 — stub de execução)
+    │   │   ├── validate.rs          (112)
+    │   │   ├── render.rs            (140 — stub explícito)
+    │   │   ├── extract.rs           (56 — stub)
+    │   │   ├── compose.rs           (44 — stub)
+    │   │   └── mcp.rs               (49)
+    │   └── tests/cli.rs               # 2 testes e2e (49)
+    ├── qwen-svg-mcp/
+    │   ├── Cargo.toml
+    │   ├── src/lib.rs                 (9)
+    │   ├── src/main.rs                # Binário stdio (17)
+    │   ├── src/server.rs              # ServerHandler + tools (274)
+    │   └── src/tools.rs               # Parâmetros/resultados + schemas (305)
+    └── qwen-svg-gtk/
+        ├── Cargo.toml
+        └── src/
+            ├── lib.rs (8), main.rs (26), application.rs (114), config.rs (31), window.rs (69)
+            ├── config.rs.in
+            ├── meson.build
+            ├── qwen-svg.gresource.xml
+            ├── window.ui
+            └── shortcuts-dialog.ui
 ```
 
 ---
 
-## 🔧 Dependências Principais (Cargo.toml real)
+## 🔧 Dependências Principais (Cargo.toml real + pendentes)
 
+**Hoje (estado real):**
 ```toml
 [workspace]
 members = [
@@ -127,31 +179,181 @@ members = [
 resolver = "2"
 
 [workspace.dependencies]
-# CLI
-clap = { version = "4.5", features = ["derive", "env", "string", "wrap_help"] }
-clap_complete = "4.5"
-color-eyre = "0.6"
-
-# Core e SVG
+anyhow = "1.0"
+thiserror = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ts-rs = "8.0"
 schemars = "0.8"
-roxmltree = "0.12"
 quick-xml = { version = "0.31", features = ["serialize"] }
-thiserror = "1.0"
 
-# MCP e async
-rmcp = { version = "0.2", features = ["transport-io"] }
-tokio = { version = "1.38", features = ["full", "tracing"] }
+clap = { version = "4.5", features = ["derive", "env", "string", "wrap_help"] }
+clap_complete = "4.5"
+color-eyre = "0.6"
+
+tokio = { version = "1.38", features = ["full", "tracing"] }   # ⚠️ pendente: trocar por subset enxuto (Pré-Fase 3)
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+rmcp = { version = "0.2", features = ["transport-io"] }
 
-# Dev dependencies (por crate)
-# qwen-svg-core: proptest, insta, image
-# qwen-svg-cli: tempfile
-# qwen-svg-mcp: tempfile
+proptest = "1.2"
+insta = { version = "1.34", features = ["json"] }
+image = "0.25"
+tempfile = "3.8"
 ```
+
+**Dependências específicas por crate (estado real):**
+- `qwen-svg-core`: `roxmltree = "0.12"` (⚠️ pendente: 0.21+), `thiserror`, `serde`, `ts-rs`, `schemars`, `quick-xml`; dev: `serde_json`, `proptest`, `insta`, `image`.
+- `qwen-svg-cli`: `qwen-svg-core`, `qwen-svg-mcp`, `clap`, `clap_complete`, `color-eyre`, `serde`, `serde_json`, **`serde_yaml = "0.9"`** (⚠️ pendente: trocar), `tokio`, `tracing`, `tracing-subscriber`; dev: `tempfile`.
+- `qwen-svg-mcp`: `qwen-svg-core`, `anyhow`, `serde`, `serde_json`, `schemars = "0.8"`, `tokio`, `tracing`, `tracing-subscriber`, `rmcp`; dev: `tempfile`.
+- `qwen-svg-gtk`: **`gettext-rs 0.7`**, **`gtk 0.9`** (package `gtk4`, `gnome_47`), **`adw 0.7`** (libadwaita, `v1_6`), **`dirs 5.0`**. ❌ **Sem `qwen-svg-core`** — pendência real.
+- ❌ **`criterion` NÃO está declarado** (nem no workspace nem em nenhum crate).
+
+**Dependências pendentes de declarar (por fase — v4.0):**
+- **Fase 3** (CodeImage): **`kurbo`** (curvas Bézier/geometria/bbox — shared com Fase 5), **`flo_curves`** (boolean ops preservando curvas: `path_add`/`path_sub`/`path_intersect`), **`i_overlay`** ou **`i_curve`** (fallback/polygonal boolean ops + simplificação), **`geo`** (`Simplify`), **`resvg`** + **`tiny-skia`** (PNG). ❌ `lyon` **REMOVIDO** — não faz boolean ops nem simplificação (só tessellation/construção de paths).
+- **Fase 4** (CodeVideo): **`gif`** (GIF animado) + render de frames via `resvg` pipado para o `ffmpeg` **do sistema** (`std::process::Command`, stdin RGBA/PNG) para MP4/WebM. ❌ `ffmpeg-next` **REMOVIDO** como caminho padrão — exige libav*-dev + clang/bindgen + pkg-config, quebra entre FFmpeg 6/7/8 e quebra Single Binary. Só usar como opção futura, se necessário.
+- **Fase 5** (CodeLanguage): **`parley`** + **`fontdb`** (layout), **`ttf-parser`** + **`kurbo`** (ink), dataset de traços (ex.: Make Me a Hanzi p/ CJK) ou medial axis (fontes genéricas) p/ median.
+- **Fase 6** (CodeAudio): **`symphonia`** (decode), **`rubato`** (resample/time-stretch/pitch), **`rustdct`** (DCT/MDCT/DST — encoder WAV/MP3 → CodeAudio), **`rustfft`** (ou `realfft`), `hound`/`mp3lame-encoder`/`shine` (encoder de saída — validar licença), **`wasm-bindgen`** no crate WASM.
+- **Fase 8** (polish): `include_dir`, `notify`, `axum`, `rayon`, `diffx` (ou diff AST próprio).
+- **Fase 9** (CI/CD): nenhuma nova dep de runtime — `gh`/`cargo-binstall`/`cargo-dist` no lado CI.
+- **Estrutural**: `criterion` (benches), `proptest`/`insta` (já declarados, sem uso ainda).
+
+---
+
+## 📋 Referência completa (CLI + MCP + configuração)
+
+### CLI — flags globais
+| Flag | Significado |
+|------|-------------|
+| `-v` / `--verbose` | Logging debug (padrão: info), sempre em stderr, sem ANSI |
+| `--output-format text\|json\|yaml` | Formato da resposta dos comandos (padrão: `text`) |
+
+### CLI — comandos
+
+#### `qwen-svg create <type>` — cria documento (✅ implementado)
+| Flag | Padrão | Descrição |
+|------|--------|-----------|
+| `<type>` | — | `image` \| `video` \| `text` \| `audio` \| `multimodal` |
+| `--output` / `-o` | `output.svg` | Caminho do arquivo de saída |
+| `--width` | `512` | Largura em px |
+| `--height` | `512` | Altura em px |
+| `--title` | — | Título (metadado) |
+| `--description` | — | Descrição (metadado) |
+| `--language` | — | Idioma BCP 47 (documentos text/language) |
+| `--duration` | `5.0` | Duração em segundos (video/multimodal) |
+| `--fps` | `30` | FPS (video/multimodal) |
+| `--sample-rate` | `16000` | Amostragem Hz (audio/multimodal) |
+| `--window-ms` | `64` | Tamanho de janela de análise (ms) |
+| `--hop-ms` | `32` | Salto de análise (ms) |
+
+Saída: arquivo SVG + `Created: <file> (<type>)` (ou JSON/YAML com `{file, type}`).
+
+#### `qwen-svg edit <input>` — edição de documento (🟡 exigência de ops ✅; execução real ❌ stub)
+| Flag | Padrão | Descrição |
+|------|--------|-----------|
+| `<input>` | — | SVG de entrada |
+| `--output` / `-o` | input (sobrescreve) | Saída; **sobrescreve o input se omitido** |
+| `--op` | — | Operação (repetível) — valor enum local (a unificar com o core, Pré-Fase 3) |
+| `--ops-file` | — | JSON com operações (lido, hoje só como checagem) |
+
+Operações aceitas (enum local da CLI hoje): `add-path`, `remove-path`, `update-path`, `simplify-path`, `boolean-union`, `boolean-difference`, `boolean-intersection`, `group`, `ungroup`, `set-fill`, `set-stroke`, `set-opacity`, `set-transform`, `add-layer`, `remove-layer`, `move-to-layer`, `add-animation`, `remove-animation`, `add-keyframes`, `add-text`, `update-text`, `add-glyph-path`, `add-cosine-window`, `add-band-window`, `set-audio-params`.
+
+Comportamento atual: exige `--op`/`--ops-file` (senão erro); lê o SVG; então retorna erro `"edit operations (--op/--ops-file) are not implemented yet"`.
+
+#### `qwen-svg validate <inputs...>` — validação (✅ implementado)
+| Flag | Padrão | Descrição |
+|------|--------|-----------|
+| `<inputs...>` | — | 1+ arquivos SVG |
+| `--strict` | `false` | Validação semântica estrita (schema Qwen-SVG) |
+| `--report` / `-r` | — | Grava relatório JSON neste caminho |
+
+Saída: texto (✓/✗ por arquivo + contagem), JSON ou YAML de lista de `{file, valid, errors, warnings, docType}`; **exit code ≠0 se qualquer arquivo falhar**.
+
+#### `qwen-svg render <input>` — render (❌ stub explícito)
+| Flag | Padrão | Descrição |
+|------|--------|-----------|
+| `<input>` | — | SVG de entrada |
+| `--output` / `-o` | (obrigatório) | Arquivo de saída |
+| `--format` / `-f` | `png` | `png\|jpg\|webp\|mp4\|webm\|gif\|mp3\|wav\|flac\|ogg` |
+| `--width` | — | Dimensão de raster |
+| `--height` | — | Dimensão de raster |
+| `--scale` | `1.0` | Fator multiplicativo |
+| `--fps` | `30` | FPS (video) |
+| `--codec` | `h264` | Codec de vídeo |
+| `--crf` | `23` | Qualidade CRF (0–51, menor=melhor) |
+| `--audio-format` | `wav` | `wav\|mp3\|flac\|ogg` (áudio) |
+
+Comportamento atual: lê o SVG, valida parse, então retorna erro `"rendering <fmt> to <out> is not implemented yet"`. Não grava placeholder.
+
+#### `qwen-svg extract <input>` — extração (❌ stub explícito)
+| Flag | Padrão | Descrição |
+|------|--------|-----------|
+| `<input>` | — | SVG de entrada |
+| `--output-dir` / `-o` | `extracted` | Diretório de saída |
+| `--what` / `-w` | `all` | `all\|paths\|gradients\|text\|animations\|audio\|fonts\|layers` |
+
+#### `qwen-svg compose <inputs...>` — composição (❌ stub explícito)
+| Flag | Padrão | Descrição |
+|------|--------|-----------|
+| `<inputs...>` | — | 1+ arquivos SVG |
+| `--output` / `-o` | `composed.svg` | Arquivo de saída |
+| `--mode` | `overlay` | `overlay\|sequence\|grid\|timeline` |
+
+#### `qwen-svg mcp` — servidor MCP (🟡 stdio ✅; HTTP/SSE ❌)
+| Flag | Padrão | Descrição |
+|------|--------|-----------|
+| `--transport` | `stdio` | `stdio\|http\|sse` |
+| `--port` | `3000` | Porta HTTP/SSE |
+| `--cors` | `false` | CORS permissivo para HTTP |
+
+Comportamento: `stdio` sobe o servidor MCP (`McpServer::run_stdio`); `http`/`sse` retornam erro `"{transport} transport is not implemented yet"`.
+
+#### `qwen-svg completions <shell>` — completions (✅ implementado)
+Shells: `bash`, `zsh`, `fish`, `powershell`, `elvish`. Gera via `clap_complete` e imprime no stdout.
+
+### MCP — ferramentas expostas (servidor stdio)
+
+#### Ferramentas implementadas (✅)
+| Ferramenta | Parâmetros | Resultado |
+|------------|-----------|-----------|
+| `create_svg` | `type:string` (image\|video\|text\|language\|audio\|multimodal), output:string, width:512, height:512, title?, description?, language?, duration:5.0, fps:30, sampleRate:16000, windowMs:64, hopMs:32` | `{file, type, success}` |
+| `validate_svg` | `file:string, strict?:boolean` | `{file, valid, docType, errors[], warnings[]}` |
+
+Binário: `qwen-svg-mcp` (independente) e `qwen-svg mcp --transport stdio`. Ambos incluem `tracing` em stderr, sem ANSI.
+
+#### Ferramentas definidas, sem handler (❌ schemas existem, não expostas)
+| Ferramenta | Parâmetros (schemas em `tools.rs`) |
+|------------|------------------------------------|
+| `edit_svg` | `file:string, operations: EditOperation[]` — `add_path{layerId,pathData,style?}`, `remove_path{elementId}`, `update_path{elementId,pathData}`, `set_fill{elementId,fill}`, `set_stroke{elementId,stroke}`, `set_opacity{elementId,opacity}`, `set_transform{elementId,transform.matrix[6]}`, `group{elementIds,groupId}`, `ungroup{groupId}`, `add_layer{name}`, `remove_layer{layerId}`, `add_animation{targetId,animation{attribute,from?,to?,values?,begin,dur,repeatCount,fill}}`, `add_text{layerId,text{x,y,content,fontFamily?,fontSize?,style?}}`, `add_cosine_window{window{atSeconds,gainOffsetDb,bins[{index,coefficient}]}}`, `add_band_window{window{atSeconds,gainDb,envelope[{index,energy}]}}` |
+| `render_svg` | `file:string, output:string, format:string, width?, height?, scale?, fps?, codec?, crf?` → `{output, format, success}` |
+| `extract_svg` | `file:string, outputDir:string, what:string` → `{outputDir, extracted[], success}` |
+
+Obs.: `TOOLS` = `&["create_svg", "validate_svg"]`; `server.rs` expõe só essas 2 e responde `unknown tool` para as demais.
+
+### Configuração do repositório (arquivos existentes)
+| Arquivo/Pasta | Conteúdo |
+|---------------|----------|
+| `.gitignore` | `/target/`, `/.opencode/`, `org.gnome.Example.json~` |
+| `Cargo.toml` (raiz) | Workspace resolver 2, 4 members, `[workspace.dependencies]`; metadados `repository = "https://github.com/john/Qwen-SVG"` (placeholder — ⚠️ corrigir) e `authors` (placeholder — ⚠️ corrigir) |
+| `Cargo.lock` | Lockfile |
+| `COPYING` | GPL-3.0-or-later |
+| `README.md` | Visão geral; estado atual; comandos de verificação |
+| `.git/config` | `origin = git@github.com:johnpetersa19/Qwen-SVG.git`; branch `rust-cli` rastreia `origin/rust-cli`; `main` preserva fork original |
+| `meson.build` | Build GTK4/Flatpak |
+| `org.gnome.Example.json` | Manifest Flatpak (ID `org.gnome.Example` — boilerplate a renomear) |
+| `data/` | icons + desktop/gschema/metainfo/service (boilerplate) |
+| `po/` | `LINGUAS`, `POTFILES.in` (lista `data/*.in`), `meson.build` |
+| `crates/qwen-svg-gtk/src/` | `lib.rs`, `main.rs`, `application.rs`, `config.rs` (+ `config.rs.in`), `window.rs`, `meson.build`, `qwen-svg.gresource.xml`, `window.ui`, `shortcuts-dialog.ui` |
+| `crates/qwen-svg-core/assets/` | `audio_decoder.js` |
+| `crates/qwen-svg-core/bindings/` | 72 arquivos `.ts` exportados via `ts-rs` (nenhum script de geração automática no build atual) |
+
+### Dependências de sistema (estado real vs. pendente)
+| Sistema | Uso | Status |
+|---------|-----|--------|
+| `pkg-config`, GTK4 (`libgtk-4-dev`), libadwaita | `qwen-svg-gtk` | ✅ necessário para o crate GTK |
+| `ffmpeg` (binário do sistema) | `render` MP4/WebM via pipe (Fase 4) | 🟡 pendente (sem `ffmpeg-next`) |
+| `wasm32-unknown-unknown` target | `qwen-svg-wasm` (Fase 6) | ❌ pendente |
+| `wasm-pack`/`wasm-bindgen-cli` | build WASM | ❌ pendente |
 
 ---
 
@@ -165,56 +367,39 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 | 1.3 | `crates/qwen-svg-core/src/svg_parser.rs` | ✅ Parser + serializer + path data |
 | 1.4 | `crates/qwen-svg-core/src/document.rs` | ✅ Criação normalizada |
 | 1.5 | `crates/qwen-svg-cli/src/main.rs` | ✅ Binário `qwen-svg` + dispatch |
-| 1.6 | `crates/qwen-svg-cli/src/commands/` | ✅ 7 módulos isolados |
-
-**Entregáveis validados:**
-- `qwen-svg create image --help` ✅
-- `qwen-svg create image/video/text/audio/multimodal` ✅
-- `qwen-svg validate arquivo.svg` ✅ (texto/JSON/YAML)
-- `qwen-svg --output-format json validate ...` ✅
-- Round-trip parser/serializer preserva modalidade ✅
-- MCP stdio handshake + tools/list + tools/call ✅
+| 1.6 | `crates/qwen-svg-cli/src/commands/` | ✅ 8 módulos isolados (inclui `mod.rs`) |
 
 ---
 
 ### **Fase 2: Correção de Bugs Críticos e Médios (Auditoria)** ✅ **CONCLUÍDA**
-| Bug | Descrição | Arquivo | Status |
-|-----|-----------|---------|--------|
-| 1 | Tracing em stdout quebrando MCP stdio | `cli/main.rs`, `mcp/main.rs` | ✅ stderr + ANSI off |
-| 2 | Round-trip Layer: aninhamento `<g>` infinito + layers ocultas perdidas | `core/svg_parser.rs` | ✅ `data-qwen-layer`, `display="none"` |
-| 3 | `edit` sobrescreve sem operações | `cli/commands/edit.rs` | ✅ exige `--op`/`--ops-file` |
-| 4 | Perda de dados `CodeVideo`/`CodeLanguage`/metadata | `core/svg_parser.rs` | ✅ serialização completa |
-| 5 | `DocumentKind::Text` coloca title em `primary_language` | `core/document.rs` | ✅ `--language` separado |
-| 6 | `gradientUnits` em lowercase inválido | `core/svg_parser.rs` | ✅ camelCase explícito |
-| 7 | `parse_style` precedência invertida + round-trip quebrado | `core/svg_parser.rs` | ✅ atributos < style inline |
-| 8 | `parse_path_data` rejeita paths válidos | `core/svg_parser.rs` | ✅ parser robusto reescrito |
-| 9 | `path_data_to_string` ignora mutações se `raw` preenchido | `core/svg_parser.rs` | ✅ sempre formata `commands` |
-| 10 | Parsing gradientes: offset/%, style em `<stop>` | `core/svg_parser.rs` | ✅ corrigido |
-| 11 | `parse_transform` ignora translate/scale/rotate/skew | `core/svg_parser.rs` | ✅ completo |
-| 12 | `parse_view_box` falha com vírgulas, `parse_length` hardcoded 512 para % | `core/svg_parser.rs` | ✅ corrigido |
-| 13 | `validate` ignora `--strict`, exit code 0 sempre, aborta em I/O | `cli/commands/validate.rs` | ✅ strict, exit code ≠0, I/O por arquivo |
-| 14 | `render` polui stdout + grava placeholder | `cli/commands/render.rs` | ✅ stub explícito |
-| 15 | DSP `audio_decoder.js`: fase aleatória, sem Hann, AudioContext leak | `core/assets/audio_decoder.js` | ✅ corrigido |
-| 16 | Case JSON inconsistente CLI vs MCP | `cli/commands/*.rs`, `mcp/server.rs` | ✅ `kind_name()` lowercase |
-| 17 | `ElementId::generate` eager em `parse_element` | `core/svg_parser.rs` | ✅ lazy com `unwrap_or_else` |
 
 **Entregáveis validados:**
 - 18 testes de regressão no core (round-trip layers ocultas, metadata, gradientes, transforms, viewBox/porcentagens, path data implícito/arc compacto/expoente/mutação, validação strict, video/language/audio round-trip, kind names lowercase)
-- `cargo fmt` limpo, `cargo clippy --workspace --all-targets -- -D warnings` limpo
-- **82 testes passam no workspace**
+- ✅ Bugs 1–17 corrigidos (tracing stderr, layers, edit exige ops, serialização completa CodeVideo/CodeLanguage/metadata, DocumentKind::Text, gradientUnits camelCase, parse_style, parser de path data robusto, path_data_to_string sempre formata commands, gradientes offset/%/style, parse_transform completo, view_box/length, validate --strict/exit code, render stub, DSP corrigido, JSON lowercase, ElementId lazy)
+- ✅ Defs completo: tipos + parse + serialize para ClipPath, Mask, Filter, Pattern
+- ✅ Validação de referências `Paint::PatternRef`
+- ✅ `BlendMode` em kebab-case SVG
+- ✅ Precedência `display`/`visibility` em `parse_layer` (style antes de atributo)
+- ✅ `width`/`height` herdam do `viewBox` quando ausentes
+- ✅ `audio_decoder.js`: `AudioContext` por SVG, overlap-add normalizado, resume de contexto suspenso
+- ✅ `edit`/`extract`/`compose` retornam `bail!("not implemented yet")` explícito
+- `cargo fmt` limpo, `cargo clippy` limpo
+- **95 testes passam no workspace**
 
 ---
 
-### **Fase 3: CodeImage - Edição Vetorial Completa** ❌ **PENDENTE**
+### **Fase 3: CodeImage - Edição Vetorial Completa** ❌ **PENDENTE** (após Pré-Fase 3)
 | Tarefa | Descrição | Dependências |
 |--------|-----------|--------------|
-| 3.1 | `CodeImage::add_path()`, `remove_element()`, `update_element()` | `lyon` path ops |
-| 3.2 | Gradientes: `LinearGradient`, `RadialGradient`, `GradientStop` | tipos já existem |
-| 3.3 | Grupos hierárquicos com transform/opacity/clip_path | `Element::Group` existe |
-| 3.4 | Operações booleanas (union, difference, intersection) | `lyon::boolean` |
-| 3.5 | Path simplification | `lyon::path::simplify` |
-| 3.6 | Import SVG externo → `CodeImage` (preservar semântica) | parser atual |
-| 3.7 | Export PNG via `resvg` + `tiny-skia` | `resvg` feature `png` |
+| 3.1 | `CodeImage::add_path()`, `remove_element()`, `update_element()` | `kurbo` + tipos existentes |
+| 3.2 | Gradientes: `LinearGradient`, `RadialGradient`, `GradientStop` | tipos já existem ✅ |
+| 3.3 | Grupos hierárquicos com transform/opacity/clip_path | `Element::Group` existe ✅ |
+| 3.4 | Operações booleanas (union/difference/intersection) | **`flo_curves`** (path arithmetic Curve-exact: `path_add`/`path_sub`/`path_intersect`) + **`i_overlay`** ou **`i_curve`** (fallback polygonal) |
+| 3.5 | Path simplification | **`geo::Simplify`** e/ou `flo_curves::bezier::path::fit_curve` (refit Bézier) |
+| 3.6 | Import SVG externo → `CodeImage` (preservar semântica) | parser atual ✅ |
+| 3.7 | Export PNG via `resvg` + `tiny-skia` | `resvg` + `tiny-skia` |
+
+> ⚠️ **Nota técnica (vitoria de auditoria):**`lyon` **não** faz boolean ops nem simplificação — ficou **removido**. Usar `kurbo` (geometria/bbox) + `flo_curves` (boolean ops preservando curvas) ou `i_overlay`/`i_curve` (overlay polinomial de alta performance). flo_curves pode panicar em inputs degenerados — envolver com `catch_unwind` e/ou recorrer a i_overlay quando seus resultados divergirem do polygonal (padrão já usado por projetos sérios: flo_curves como "curve-exact lane" + i_overlay como "polygon lane" + verificação cruzada).
 
 **API alvo:**
 ```rust
@@ -229,17 +414,52 @@ impl CodeImage {
 }
 ```
 
+**Arquivos e configurações a criar/alterar (Fase 3):**
+| Arquivo | Ação | Conteúdo |
+|---------|------|----------|
+| `Cargo.toml` | ✏️ alterar | `kurbo`, `flo_curves`, `i_overlay` (ou `i_curve`), `geo`, `resvg`, `tiny-skia` |
+| `crates/qwen-svg-core/Cargo.toml` | ✏️ alterar | Mesmas deps |
+| `crates/qwen-svg-core/src/edit.rs` | 🆕 criar | `add_path`, `remove_element`, `update_element`, `group`, `add_gradient`, `boolean_op` (flo_curves + fallback), simplificação, import de SVG para `CodeImage` |
+| `crates/qwen-svg-core/src/render.rs` | 🆕 criar | `render_png(document, size, scale, background)` via `resvg`+`tiny-skia`, `RenderOptions` |
+| `crates/qwen-svg-core/src/lib.rs` | ✏️ alterar | Exportar `edit` e `render` |
+| `crates/qwen-svg-cli/src/commands/edit.rs` | ✏️ alterar | Execução real (enum `EditOperation` unificado do core; `--ops-file`/`--ops-json`), persistir SVG e saída JSON/texto |
+| `crates/qwen-svg-cli/src/commands/render.rs` | ✏️ alterar | Render real PNG (e SVG) via core; `--width`/`--height`/escala, erro claro, sem placeholder |
+| `crates/qwen-svg-core/tests/edit.rs` | 🆕 criar | Testes de edição, grupos, boolean ops, round-trip pós-edição |
+| `crates/qwen-svg-core/tests/render.rs` | 🆕 criar | Testes de PNG (dimensões, cabeçalho PNG, escala, background) |
+| `crates/qwen-svg-cli/tests/cli.rs` | ✏️ alterar | E2E `edit` + `render` PNG |
+
+**Entrega MCP desta fase (Fase 3 → MCP):** exponha `edit_svg` + `render_svg` (PNG) + sandbox `--root` + teste e2e stdio neste fim de fase (ver Fase 7, Incremental).
+
 ---
 
 ### **Fase 4: CodeVideo - Animação + Export MP4** ❌ **PENDENTE**
 | Tarefa | Descrição |
 |--------|-----------|
-| 4.1 | `Animation` struct completa (target, property, values, timing) |
+| 4.1 | Runtime de `Animation` (target, property, values, timing) — tipos já existem/serializam ✅, falta aplicar |
 | 4.2 | `KeyframeRule` + CSS `@keyframes` parsing |
 | 4.3 | Timeline: sincronização, `begin`, `dur`, `repeatCount`, `fill` |
 | 4.4 | Motion path: `offset-path`, `offset-distance`, `offset-rotate` |
-| 4.5 | Render frames: `resvg` frame a frame → `ffmpeg-next` encode MP4 |
+| 4.5 | Render frames: `resvg` frame a frame → pipe RGBA/PNG para `ffmpeg` **do sistema** (stdin) → MP4/WebM; GIF animado via `gif` |
 | 4.6 | Preview opcional: HTTP + WebSocket live reload |
+
+> ⚠️ **Nota técnica (vitoria de auditoria):**`ffmpeg-next` **foi removido** como caminho padrão — dependência C/C++ massiva (libav*-dev + clang/bindgen + pkg-config) e desvantagens de multiplataforma/Single Binary. Usar binário `ffmpeg` do sistema via `std::process::Command` pipando frames. Manter `ffmpeg-next` só como feature opcional futura, se a dinâmica de produção exigir.
+
+**Arquivos e configurações a criar/alterar (Fase 4):**
+| Arquivo | Ação | Conteúdo |
+|---------|------|----------|
+| `Cargo.toml` | ✏️ alterar | `gif`; **sem** `ffmpeg-next` no caminho padrão |
+| `crates/qwen-svg-core/Cargo.toml` | ✏️ alterar | `gif`, `resvg`/`tiny-skia` (Fase 3); `ffmpeg-next` opcional futura |
+| `crates/qwen-svg-core/src/video.rs` | 🆕 criar | Avaliação de timeline/keyframes/animations (`t`, `repeatCount`, `fill`), interpolação temporal, motion path (`offset-path`/`distance`/`rotate`), render de frame `t` |
+| `crates/qwen-svg-core/src/video_export.rs` | 🆕 criar | Encoding MP4/WebM via pipe para `ffmpeg` do sistema (`std::process::Command`, stdin RGBA/PNG) + GIF animado via `gif` |
+| `crates/qwen-svg-core/src/lib.rs` | ✏️ alterar | Exportar `video`, `video_export` |
+| `crates/qwen-svg-core/tests/video.rs` | 🆕 criar | Timeline, interpolação, keyframes, motion path, smoke test de frames |
+| `crates/qwen-svg-cli/src/commands/render.rs` | ✏️ alterar | `--format mp4\|webm\|gif`, `--fps`, `--duration`, `--frames`; erro orientando instalar `ffmpeg` se ausente; flag `--benchmark` (opcional) |
+| `crates/qwen-svg-cli/Cargo.toml` | ✏️ alterar | Sem nova dep de C — `ffmpeg` é binário do sistema |
+| `crates/qwen-svg-cli/src/commands/preview.rs` + `mod.rs` + `main.rs` | 🆕/✏️ criar/alterar | (Opcional 4.6) HTTP+WebSocket de preview |
+| `crates/qwen-svg-cli/tests/cli.rs` | ✏️ alterar | E2E de frames/animação (MP4 quando `ffmpeg` disponível) |
+| **Config de sistema/CI** | ⚙️ configurar | `ffmpeg` no PATH (Ubuntu: `ffmpeg`; macOS: `brew install ffmpeg`; Windows: WinGet/choco); CI instala via `ffmpeg` ou `apt` |
+
+**Entrega MCP desta fase (Fase 4 → MCP):** `render_svg` cobre `mp4`/`webm`/`gif` (plug-in no handler já criado na Fase 3).
 
 ---
 
@@ -248,21 +468,69 @@ impl CodeImage {
 |--------|-----------|
 | 5.1 | `TextLayout` com `parley` + `fontdb` (RTL, vertical, bidi) |
 | 5.2 | `<text>`/`<tspan>`/`<textPath>` → positioned glyphs |
-| 5.3 | Caligrafia: texto → stroke paths (median + ink) via `ttf-parser` + `kurbo` |
+| 5.3a | **Ink**: glifos de fonte → contornos (via `ttf-parser` + `kurbo`) |
+| 5.3b | **Median** (ordem de traços caligráficos): **separado claramente de 5.3a** — usar dataset de traços (ex.: Make Me a Hanzi para CJK) ou algoritmo de esqueletização/medial axis para fontes genéricas |
 | 5.4 | Edição de glifos: mover pontos, ajustar curvas Bézier |
 | 5.5 | Font subsetting para embed no SVG |
 
+> ⚠️ **Nota técnica (vitoria de auditoria):** `ttf-parser` só fornece contornos fechados (**ink**), não esqueleto/ordem de escrita (**median**). Não prometer "texto → stroke paths" num só passo. 5.3a é geometria, 5.3b é algorítmico/dataset.
+
+**Arquivos e configurações a criar/alterar (Fase 5):**
+| Arquivo | Ação | Conteúdo |
+|---------|------|----------|
+| `Cargo.toml` | ✏️ alterar | `parley`, `fontdb`, `ttf-parser`, `kurbo`; `subsetter`/`harfbuzz_rs` (avaliar) |
+| `crates/qwen-svg-core/Cargo.toml` | ✏️ alterar | Mesmas deps |
+| `crates/qwen-svg-core/src/text.rs` | 🆕 criar | `TextLayouter` (shaping/bidi/RTL/vertical) → `textPath`/subpaths de ink/median |
+| `crates/qwen-svg-core/src/calligraphy.rs` | 🆕 criar | 5.3a/5.3b — ink (geometria) + median (dataset ou medial axis), subsetting |
+| `crates/qwen-svg-core/src/lib.rs` | ✏️ alterar | Exportar `text`, `calligraphy` |
+| `crates/qwen-svg-core/tests/text.rs` | 🆕 criar | Layout, bidi, textPath, subsetting |
+| `crates/qwen-svg-core/tests/calligraphy.rs` | 🆕 criar | Ink e median (com fixtures fiadas de fonte/dataset) |
+| `crates/qwen-svg-core/assets/fonts/` | 🆕 criar | Fontes de teste (ou fixtures licenciadas) — sem assets, testes usam fixtures sintéticas |
+| **Config de dataset** | ⚙️ configurar | Onde armazenar o dataset de traços (ex.: `crates/qwen-svg-core/assets/strokes/`); **verificar licença antes de commitar** |
+| `crates/qwen-svg-cli/src/commands/edit.rs` | ✏️ alterar | Operações de edição de glifos/subset |
+| `crates/qwen-svg-cli/src/commands/extract.rs` | ✏️ alterar | Extrair texto/glyph paths/font faces de `CodeLanguage` |
+
+**Entrega MCP desta fase (Fase 5 → MCP):** `extract_svg` pode já extrair text/glyph_paths/fonts.
+
 ---
 
-### **Fase 6: CodeAudio - Síntese de Áudio** ❌ **PENDENTE**
-| Tarefa | Descrição |
-|--------|-----------|
-| 6.1 | `CodeAudio` struct completa (cosine/band windows) |
-| 6.2 | **Encoder**: WAV/MP3 → CodeAudio (MDCT/DCT) |
-| 6.3 | **Decoder JS**: `<script>` TypeScript para Web Audio API |
-| 6.4 | **Decoder Rust (WASM)**: `wasm32-unknown-unknown` + `wasm-bindgen` |
-| 6.5 | Export MP3/WAV: `symphonia` decode → process → encode |
-| 6.6 | Edição: gain, pitch shift (`rubato`), time-stretch, filtros |
+### **Fase 6: CodeAudio - Síntese de Áudio** 🟡 **PARCIAL**
+| Tarefa | Status | Detalhes |
+|--------|--------|----------|
+| 6.1 | ✅/🟡 | `CodeAudio` tipos/metadata/script existem e serializam; bins coseno/banda existem nos tipos |
+| 6.2 | ❌ | Encoder WAV/MP3 → CodeAudio (MDCT/DCT) — pendente em Rust; **agora com `rustdct`** |
+| 6.3 | ✅ | Decoder JS (`core/assets/audio_decoder.js`) corrigido |
+| 6.4 | ❌ | Decoder Rust (WASM) — pendente |
+| 6.5 | ❌ | Export WAV/MP3: decode → process → encode (`hound`/`mp3lame-encoder`/`shine` ou sistema) — pendente |
+| 6.6 | ❌ | Edição: gain, pitch shift (`rubato`), time-stretch, filtros — pendente |
+
+> ⚠️ **Nota técnica (vitoria de auditoria):** `symphonia` (decode) e `rubato` (resample) **não** calculam DCT/MDCT/FFT. Adicionar explicitamente: **`rustdct`** (DCT Types 1/2/3/4 + DST + MDCT — encoder CodeAudio) e **`rustfft`** (ou `realfft`) para magnitude/FFT. Documentar **explicitamente o contrato de quantização** (`data-qwen-coeff-scale`) compartilhado entre Encoder Rust, Decoder JS e Decoder WASM.
+
+**Contrato de quantização (`data-qwen-coeff-scale`)** — a definir na Fase 6:
+| Parte | Papel |
+|-------|-------|
+| `CodeAudio` (core) | Serializa `data-qwen-coeff-scale` no bloco/script com os valores dos coeficientes (quantização/escala por bin) |
+| Encoder Rust | Escreve `data-qwen-coeff-scale` no SVG com a escala real usada no encode |
+| Decoder JS (`assets/audio_decoder.js`) | Lê `data-qwen-coeff-scale` e aplica a escala idêntica |
+| Decoder WASM (Rust) | Lê `data-qwen-coeff-scale` e aplica a mesma escala |
+| Validação | `validate_document` checa presença/coerência quando `has_audio` (strict) |
+
+**Arquivos e configurações a criar/alterar (Fase 6):**
+| Arquivo | Ação | Conteúdo |
+|---------|------|----------|
+| `Cargo.toml` | ✏️ alterar | `symphonia` (decode), `rubato`, **`rustdct`** (DCT/MDCT/DST), **`rustfft`** ou `realfft`, encoder de saída (`hound` p/ WAV; `mp3lame-encoder`/`shine`/encoder externo p/ MP3), `wasm-bindgen` no crate WASM |
+| `crates/qwen-svg-core/Cargo.toml` | ✏️ alterar | Mesmas deps |
+| `crates/qwen-svg-core/src/audio.rs` | 🆕 criar | Encoder/decoder CodeAudio (MDCT/DCT, cosine/band windows), WAV/MP3 export, edição (gain/pitch/time-stretch/filtros), decode para `CodeAudio` |
+| `crates/qwen-svg-core/src/audio_codec.rs` | 🆕 criar | Contrato `data-qwen-coeff-scale`: serialize/parse dos coeficientes + escala; usados por encoder/decoders |
+| `crates/qwen-svg-core/src/lib.rs` | ✏️ alterar | Exportar `audio`, `audio_codec` |
+| `crates/qwen-svg-core/tests/audio.rs` | 🆕 criar | Round-trip de áudio, DSP, export WAV, edição, contrato de quantization |
+| `crates/qwen-svg-wasm/Cargo.toml` + `src/lib.rs` | 🆕 criar | Novo crate WASM (`cdylib`, `wasm32-unknown-unknown`) com decoder Rust + `wasm-bindgen`; adicionar ao `members` do workspace (ou fora para não quebrar build nativo) |
+| `crates/qwen-svg-cli/src/commands/extract.rs` | ✏️ alterar | Extrair áudio (WAV/MP3) do SVG |
+| `crates/qwen-svg-cli/src/commands/compose.rs` | ✏️ alterar | Compor áudio + imagem/vídeo |
+| `crates/qwen-svg-cli/Cargo.toml` | ✏️ alterar | Dependências/features de áudio |
+| **Config WASM** | ⚙️ configurar | `rustup target add wasm32-unknown-unknown`; `wasm-pack`/`wasm-bindgen-cli`; script `scripts/build-wasm.sh` (criar) |
+
+**Entrega MCP desta fase (Fase 6 → MCP):** `render_svg` (com `wav`/`mp3`) e `extract_svg` (áudio + glyph paths + text) entram neste fim de fase.
 
 ---
 
@@ -270,30 +538,62 @@ impl CodeImage {
 | Tarefa | Status | Detalhes |
 |--------|--------|----------|
 | 7.1 | ✅ | MCP Server com `rmcp` 0.2 |
-| 7.2 | 🟡 | **stdio** ✅ | HTTP+SSE ❌ |
-| 7.3 | 🟡 | `create_svg` ✅, `validate_svg` ✅ | `edit_svg`, `render_svg`, `extract_svg` ❌ |
+| 7.2 | 🟡 | **stdio** ✅; HTTP+SSE ❌ (30 dias no roadmap) |
+| 7.3 | 🟡 | `create_svg` ✅, `validate_svg` ✅; `edit_svg`, `render_svg`, `extract_svg` ❌ → **a entrega passa a ser incremental por fase** (ver abaixo) |
 | 7.4 | ✅ | Schema JSON via `schemars` |
-| 7.5 | 🟡 | Testado localmente | Claude Desktop/Cursor ❌ |
+| 7.5 | 🟡 | Testado localmente (unit tests); teste e2e via stdio e Claude Desktop/Cursor ❌ |
 
-**Próximos passos Fase 7:**
-1. Adicionar `edit_svg` (receber operações estruturadas)
-2. Adicionar `render_svg` (delegar para Fase 3/4/6)
-3. Adicionar `extract_svg` (delegar para Fase 8)
-4. Implementar transporte HTTP+SSE (feature `server-side-http` do `rmcp`)
-5. Testar com Claude Desktop (`mcp.json`)
+#### MCP incremental por fase (v4.0 — antes era só Semana 7 ❌)
+| Fase | O que MCP entrega |
+|------|------------------|
+| Pré-Fase 3 (3.3-Pré) | Contrato unificado de `EditOperation` em `qwen-svg-core` — CLI (`--ops-file`/`--ops-json`) e MCP (`edit_svg`) compartilham o mesmo tipo |
+| **Fim Fase 3** | `edit_svg` + `render_svg` (PNG) + sandbox `--root` + teste e2e stdio — **produto utilizável por Claude Desktop/Cursor na Semana 3** |
+| **Fim Fase 4** | `render_svg` com `mp4`/`webm`/`gif` |
+| **Fim Fase 5** | `extract_svg` com `text`/`glyph_paths`/`fonts` |
+| **Fim Fase 6** | `render_svg` com `wav`/`mp3`; `extract_svg` com `audio` |
+| **Semana 7** | Transportes HTTP+SSE + lista completa de tools + testes de Claude Desktop |
+
+**Arquivos e configurações a criar/alterar (Fase 7):**
+| Arquivo | Ação | Conteúdo |
+|---------|------|----------|
+| `crates/qwen-svg-mcp/src/tools.rs` | ✏️ alterar | Parâmetros/resultados/schemas de `edit_svg`, `render_svg`, `extract_svg`; **usar `EditOperation` do core** |
+| `crates/qwen-svg-mcp/src/server.rs` | ✏️ alterar | Handlers async das 3 novas tools; sandbox `--root` (rejeitar path traversal/absolutos fora da raiz); logging em stderr |
+| `crates/qwen-svg-mcp/src/main.rs` + `cli/commands/mcp.rs` | ✏️ alterar | Flag `--root <dir>` e seleção de transporte (stdio/HTTP/SSE) |
+| `crates/qwen-svg-mcp/Cargo.toml` | ✏️ alterar | Feature do `rmcp` para HTTP/SSE (**confirmar nome exato na versão 0.2**; o roteiro anterior citava `server-side-http`) e deps HTTP se necessário |
+| `crates/qwen-svg-mcp/tests/stdio.rs` | 🆕 criar | Teste e2e real: spawn do binário, JSON-RPC `initialize` → `tools/list` → `tools/call` via pipes |
+| `crates/qwen-svg-mcp/tests/http_sse.rs` | 🆕 criar | Teste do transporte HTTP+SSE (se implementado) |
+| `crates/qwen-svg-mcp/src/lib.rs` | ✏️ alterar | Expor helpers de sandbox/teste |
+| `mcp.json` / docs | 🆕 criar | Exemplo de configuração para Claude Desktop/Cursor em `docs/mcp.md` ou `examples/` |
 
 ---
 
 ### **Fase 8: Recursos Avançados + Polish** ❌ **PENDENTE**
-| Feature | Abordagem |
-|---------|-----------|
-| **Compose** | Merge `CodeImage`/`CodeVideo`/`CodeAudio` com timeline unificado |
-| **Templates** | `include_dir!` macro para embed `.svg` no binário |
-| **Diff/Patch** | `diffx` ou AST diff customizado |
-| **Watch Mode** | `notify` + `tokio` + `axum` + WebSocket |
-| **Batch CLI** | `rayon` para processamento paralelo de diretórios |
-| **Single Binary** | `cargo build --release --bins` + `strip` + `upx` |
-| **Shell Completions** | `clap_complete` (já funciona via `completions` command) |
+| Feature | Abordagem | Status |
+|---------|-----------|--------|
+| **Compose** | Merge `CodeImage`/`CodeVideo`/`CodeAudio` com timeline unificado | ❌ stub |
+| **Templates** | `include_dir!` macro para embed `.svg` no binário | ❌ |
+| **Diff/Patch** | `diffx` ou AST diff customizado | ❌ |
+| **Watch Mode** | `notify` + `tokio` + `axum` + WebSocket | ❌ |
+| **Batch CLI** | `rayon` para processamento paralelo de diretórios | ❌ |
+| **Single Binary** | `cargo build --release --bins` + `strip` + `upx`/LTO | ❌ |
+| **Shell Completions** | `clap_complete` (já funciona via `completions`) | ✅ |
+
+**Arquivos e configurações a criar/alterar (Fase 8):**
+| Arquivo | Ação | Conteúdo |
+|---------|------|----------|
+| `Cargo.toml` | ✏️ alterar | `include_dir`, `notify`, `axum`, `rayon`, `diffx` (ou diff AST próprio); `[profile.release]` com `lto = true`, `codegen-units = 1`, `strip = true`, `panic = "abort"`; metadados `repository`/`authors` reais |
+| `crates/qwen-svg-core/src/compose.rs` | 🆕 criar | Merge de documentos + timeline unificado |
+| `crates/qwen-svg-core/src/templates.rs` + `crates/qwen-svg-core/assets/templates/*.svg` | 🆕 criar | Templates embutidos via `include_dir!` |
+| `crates/qwen-svg-core/src/diff.rs` + `crates/qwen-svg-core/src/patch.rs` | 🆕 criar | Diff semântico entre ASTs + aplicação de patch |
+| `crates/qwen-svg-core/src/lib.rs` | ✏️ alterar | Exportar `compose`, `templates`, `diff`, `patch` |
+| `crates/qwen-svg-cli/src/commands/compose.rs` | ✏️ alterar | Implementação real do compose |
+| `crates/qwen-svg-cli/src/commands/watch.rs` | 🆕 criar | Watch mode (`notify` + `axum` + WebSocket + live reload) |
+| `crates/qwen-svg-cli/src/commands/batch.rs` | 🆕 criar | Processamento em lote com `rayon` (`--inputs`, `--output-dir`) |
+| `crates/qwen-svg-cli/src/commands/diff.rs` / `template.rs` | 🆕 criar | Subcomandos `diff`/`template` (se expostos) |
+| `crates/qwen-svg-cli/src/commands/mod.rs` + `src/main.rs` | ✏️ alterar | Registrar subcomandos `watch`, `batch`, `diff`, `template` e flags |
+| `crates/qwen-svg-cli/Cargo.toml` | ✏️ alterar | `notify`, `axum`, `rayon`, `notify-debouncer-mini` (opcional) |
+| `crates/qwen-svg-cli/tests/cli.rs` | ✏️ alterar | E2E batch/compose/diff/templates |
+| `scripts/build-release.sh` | 🆕 criar | `cargo build --release --locked` + strip/upx opcional |
 
 ---
 
@@ -305,33 +605,70 @@ impl CodeImage {
 | Windows | `cargo-binstall`, Scoop, Chocolatey |
 | CI/CD | GitHub Actions matrix (ubuntu/macos/windows) → release assets |
 
+| Tarefa/decisão | Ação |
+|----------------|------|
+| **Single binary vs. dois** | ⚠️ **Avaliar**: `qwen-svg mcp --transport stdio` já cobre tudo via um único binário `qwen-svg` — **entregar um único binário `qwen-svg`** (remove `qwen-svg-mcp`) simplifica Homebrew, AUR e Scoop. Alternativa: manter `qwen-svg-mcp` como alias/wrapper. |
+| CI | `.github/workflows/ci.yml` (já criado no Pré-Fase 3) — estender com `cargo-dist`/release |
+| `.github/workflows/release.yml` | 🆕 criar | Trigger em tag `v*`; matrix ubuntu/macos/windows; build `--release --locked`; empacotar binário(s); checksums; publicar GitHub Release |
+| `dist-workspace.toml` (ou config `cargo-dist`) | 🆕 criar | Opcional se usar `cargo-dist` para instaladores/artefatos |
+| `packaging/aur/PKGBUILD` | 🆕 criar | Receita Arch AUR |
+| `packaging/homebrew/qwen-svg.rb` | 🆕 criar | Fórmula Homebrew (tarball + sha256) — 1 fórmula (único binário) |
+| `packaging/scoop/qwen-svg.json` | 🆕 criar | Manifest Scoop |
+| `packaging/chocolatey/qwen-svg.nuspec` | 🆕 criar | Opcional Chocolatey |
+| `Cargo.toml` | ✏️ alterar | Corrigir `repository = "https://github.com/johnpetersa19/Qwen-SVG"` (hoje placeholder `john/Qwen-SVG`) e `authors`; adicionar `[profile.release]` |
+| `.gitignore` | ✏️ alterar | Adicionar `/dist/`, `*.pdb`, artefatos de release/completions gerados se aplicável |
+| `README.md` | ✏️ alterar | Instalação, uso real, estado das fases, badges CI |
+
+---
+
+## 🧱 Pendências Estruturais (não bloqueiam fases, mas devem entrar no plano)
+
+| Item | Situação atual | Ação pendente | Arquivos afetados |
+|------|----------------|---------------|-------------------|
+| ✅ **CI mínimo** | Sem CI | **Pré-Fase 3** | `.github/workflows/ci.yml` |
+| ✅ **Modularizar svg_parser.rs** | 3 768 linhas | **Pré-Fase 3** | `core/src/parser/*`, `core/src/serializer/*`, `core/src/lib.rs` |
+| ✅ **Unificar EditOperation** | CLI sem payload + MCP com payload | **Pré-Fase 3** | `core/src/edit.rs`, `cli/commands/edit.rs`, `mcp/tools.rs` |
+| ✅ **Trim de features tokio** | `full` | **Pré-Fase 3** | `Cargo.toml` |
+| Atualizar `roxmltree` | `0.12` | **Pré-Fase 3** (0.21) | `core/Cargo.toml`, parser |
+| Substituir `serde_yaml` | `0.9` sem manutenção | Trocar por `serde_yml`/`serde_norway` ou serializar YAML no módulo `output.rs` | `cli/Cargo.toml`, `cli/src/commands/create.rs`, `cli/src/commands/validate.rs`, `cli/src/output.rs` |
+| Renomear boilerplate GTK | `org.gnome.Example` em todo o app/data | Escolher App ID definitivo (ex.: `io.github.johnpetersa19.QwenSvg`), atualizar po/POTFILES.in | `meson.build`, `data/*`, `po/POTFILES.in`, `crates/qwen-svg-gtk/src/*`, `org.gnome.Example.json` |
+| GTK usa core | ❌ | Adicionar `qwen-svg-core` ao `crates/qwen-svg-gtk/Cargo.toml` e chamá-lo no `window.rs` (ou documentar que o core é só CLI/MCP) | `crates/qwen-svg-gtk/Cargo.toml`, `application.rs`, `window.rs` |
+| GTK headless | `qwen-svg-gtk --headless` não existe | Adicionar modo CLI/headless reaproveitando `qwen-svg-core` (ou documentar que a CLI é o modo headless) | `crates/qwen-svg-gtk/src/main.rs`, `application.rs` |
+| Sandbox MCP | Tools aceitam qualquer path | Flag `--root` + canonicalização e bloqueio de escape da raiz — **entra na Fim da Fase 3** (ver Fase 7) | `mcp/src/server.rs`, `tools.rs`, `main.rs`, `cli/src/commands/mcp.rs` |
+| Teste e2e MCP stdio | Só unit tests | Spawn real do binário + JSON-RPC via stdio — **entra na Fim da Fase 3** | `mcp/tests/stdio.rs` |
+| Snapshots | `insta` declarado, sem uso | Snapshots do serializer/parse | `core/tests/snapshots/`, testes |
+| Property tests | `proptest` declarado, sem uso | Gerar paths/transform/round-trip aleatórios | `core/tests/proptest.rs` (ou add em `svg_parser.rs`) |
+| Benchmarks | `criterion` ausente | Adicionar `criterion` em dev-deps + `[[bench]]` | `Cargo.toml`, `core/Cargo.toml`, `core/benches/parser.rs` |
+| `image` dev-dep | Declarado no core | Usar em testes de comparação de PNG (Fase 3) ou remover se não usar | `core/Cargo.toml` |
+
 ---
 
 ## 🧪 Testes e Qualidade — Estado Atual
 
 ```toml
-# Dev dependencies já configuradas
+# Dev dependencies já configuradas no workspace
 [workspace.dependencies]
 proptest = "1.2"
 insta = { version = "1.34", features = ["json"] }
 image = "0.25"
 tempfile = "3.8"
-criterion = "0.5"  # ainda não usado
+# criterion NÃO está declarado ainda
 ```
 
 | Tipo | Quantidade | Status |
 |------|------------|--------|
-| Unit tests (core types) | 59 | ✅ `ts-rs` export bindings |
+| Unit tests (core types/parser/validation) | 72 | ✅ |
 | Integration tests (parser) | 18 | ✅ round-trip, modality, path data, validation |
 | MCP unit tests | 3 | ✅ create, validate, schema |
 | CLI e2e tests | 2 | ✅ create+validate, JSON output |
-| **Total** | **82** | ✅ **todos passam** |
+| **Total** | **95** | ✅ **todos passam** |
 
 **Faltando:**
-- [ ] Snapshot tests (`insta`) para SVG output
-- [ ] Property tests (`proptest`) para geometria/boolean ops
-- [ ] Benchmarks (`criterion`) parser, render, audio
-- [ ] Testes de integração MCP com cliente real
+- [ ] Snapshot tests (`insta`) para SVG output (crate declarado, ainda não usado)
+- [ ] Property tests (`proptest`) para geometria/boolean ops/round-trip (crate declarado, ainda não usado)
+- [ ] Benchmarks (`criterion`) para parser, render, audio (crate **não declarado**)
+- [ ] Testes de integração MCP com cliente real / e2e stdio
+- [ ] Testes específicos das Fases 3–8 (edit, render PNG/MP4/GIF, text, audio, compose, diff, watch, batch)
 
 ---
 
@@ -339,10 +676,11 @@ criterion = "0.5"  # ainda não usado
 
 | Ponto | Status |
 |-------|--------|
-| Compartilhar `qwen-svg-core` | ✅ workspace member |
-| CLI como "headless mode" | ❌ `qwen-svg-gtk --headless` não implementado |
+| Compartilhar `qwen-svg-core` | 🟡 workspace member, mas **não listado em `crates/qwen-svg-gtk/Cargo.toml`** — pendência real |
+| CLI como "headless mode" | ❌ `qwen-svg-gtk --headless` não implementado (a CLI `qwen-svg` já cobre uso headless separadamente) |
 | Preview na GTK app | ❌ CLI gera SVG → GTK abre (precisa IPC/arquivo) |
-| Unificar binário | ❌ `cargo build --release --bins` gera dois binários |
+| Unificar binário | ❌ `cargo build --release --bins` gera dois binários (`qwen-svg`, `qwen-svg-mcp`) — **manter vs. unificar é decisão de Fase 9** |
+| App ID / boilerplate | ❌ ainda `org.gnome.Example` |
 
 ---
 
@@ -350,26 +688,26 @@ criterion = "0.5"  # ainda não usado
 
 | Semana | Foco | Entregável Mínimo Viável |
 |--------|------|--------------------------|
-| 1 | **Fase 1** | ✅ **CONCLUÍDA** — Core + Parser + CLI + MCP stdio |
-| 2 | **Fase 2** | ✅ **CONCLUÍDA** — 17 bugs críticos/médios corrigidos, 82 testes |
-| 3 | **Fase 3** | `edit` real + `render` PNG (`resvg`) |
-| 4 | **Fase 4** | `CodeVideo` SMIL + MP4 export |
-| 5 | **Fase 5** | `CodeLanguage` layout + caligrafia |
-| 6 | **Fase 6** | `CodeAudio` encoder/decoder + MP3/WAV |
-| 7 | **Fase 7** | MCP completo (5 tools + HTTP/SSE + testado c/ Claude) |
-| 8-9 | **Fase 8/9** | Compose, Templates, Watch, Single binary, CI/CD, Docs |
+| 1-2 | **Fases 1 e 2** | ✅ **CONCLUÍDAS** — Core + Parser + CLI + MCP stdio + 17 bugs + 95 testes |
+| 3 | **Pré-Fase 3** | CI mínimo; modularização/roxmltree 0.21; unify EditOperation; trim tokio; MCP incremental (fim Fase 3) |
+| 4 | **Fase 3** | `edit` real + `render` PNG (`kurbo`+`flo_curves`/`i_overlay` + `resvg`+`tiny-skia`) |
+| 5 | **Fase 4** | `CodeVideo` runtime SMIL/keyframes + MP4/WebM (pipe `ffmpeg` do sistema) + GIF |
+| 6 | **Fase 5** | `CodeLanguage` layout (`parley`/`fontdb`) + caligrafia ink (`ttf-parser`/`kurbo`) |
+| 7 | **Fase 6** | `CodeAudio` encoder/decoder (`symphonia`/`rubato`/`rustdct`/`rustfft`) + WASM |
+| 8-9 | **Fase 8/9** | Compose, Templates, Diff, Watch, Batch, single binary, CI/CD, Docs |
+| Contínuo | **Estruturais** | Substituir `serde_yaml`, App ID GTK, snapshots/property/bench |
 
 ---
 
 ## 🎁 Próximos Passos Imediatos (prioridade)
 
-1. **`edit` real** — implementar `add_path`, `remove_element`, `update_element`, `boolean_op` sobre a AST do core (usa `lyon`).
-2. **`render` PNG** — integrar `resvg` + `tiny-skia` no comando `render`; remover placeholder.
-3. **MCP tools restantes** — `edit_svg`, `render_svg`, `extract_svg` + transporte HTTP/SSE.
-4. **Snapshots + Property tests** — `insta` para serializer, `proptest` para path ops.
-5. **Batch CLI** — `qwen-svg create image --inputs dir/*.svg --output-dir out/`.
+1. **Pré-Fase 3** — CI mínimo + modularizar `svg_parser.rs` + atualizar `roxmltree` 0.12→0.21 + unificar `EditOperation` no core + trim tokio → validar 95+ testes.
+2. **`edit` real** — criar `core/src/edit.rs` implementando as ops com `kurbo`+`flo_curves`/`i_overlay` e ligar ao `cli/commands/edit.rs` (enum unificado).
+3. **`render` PNG** — criar `core/src/render.rs` com `resvg` + `tiny-skia` e substituir o stub em `cli/commands/render.rs`.
+4. **MCP Fase 3** — `edit_svg` + `render_svg` (PNG) + sandbox `--root` + teste e2e stdio → produto utilizável (Claude Desktop / Cursor) em Semana 3.
+5. **Fase 4** — MP4/WebM via pipe para `ffmpeg` do sistema + GIF animado (`gif`) + runtime de animação/timeline.
 
 ---
 
 *Última auditoria: 18/12/2026*
-*Versão: 3.0 — Estado real pós-Fase 2 (bugs corrigidos)*
+*Versão: 4.0 — Pré-Fase 3 + arquitetura corrigida (kurbo/flo_curves/i_overlay, pipe ffmpeg, rustdct/rustfft, MCP incremental)*
