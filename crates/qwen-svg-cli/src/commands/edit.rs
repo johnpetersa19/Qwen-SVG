@@ -2,67 +2,12 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 use color_eyre::{eyre::bail, Result};
-use qwen_svg_core::parse_qwen_svg;
+use qwen_svg_core::{edit::EditOperation, parse_qwen_svg};
 use tracing::info;
 
 use crate::output::OutputFormat;
-
-/// Edit operation requested by the user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum EditOperation {
-    /// Add a path.
-    AddPath,
-    /// Remove a path.
-    RemovePath,
-    /// Update a path.
-    UpdatePath,
-    /// Simplify a path.
-    SimplifyPath,
-    /// Union two paths.
-    BooleanUnion,
-    /// Difference between two paths.
-    BooleanDifference,
-    /// Intersection of two paths.
-    BooleanIntersection,
-    /// Group elements.
-    Group,
-    /// Ungroup elements.
-    Ungroup,
-    /// Set an element's fill.
-    SetFill,
-    /// Set an element's stroke.
-    SetStroke,
-    /// Set an element's opacity.
-    SetOpacity,
-    /// Set an element's transform.
-    SetTransform,
-    /// Add a layer.
-    AddLayer,
-    /// Remove a layer.
-    RemoveLayer,
-    /// Move an element to a layer.
-    MoveToLayer,
-    /// Add an animation.
-    AddAnimation,
-    /// Remove an animation.
-    RemoveAnimation,
-    /// Add animation keyframes.
-    AddKeyframes,
-    /// Add text.
-    AddText,
-    /// Update text.
-    UpdateText,
-    /// Add a glyph path.
-    AddGlyphPath,
-    /// Add a cosine audio window.
-    AddCosineWindow,
-    /// Add a band audio window.
-    AddBandWindow,
-    /// Set audio parameters.
-    SetAudioParams,
-}
 
 /// Arguments accepted by `qwen-svg edit`.
 #[derive(Debug, Args)]
@@ -74,30 +19,38 @@ pub struct EditArgs {
     #[arg(short, long)]
     pub output: Option<PathBuf>,
 
-    /// Operations to perform. May be repeated.
-    #[arg(short, long, value_name = "OP")]
-    pub op: Vec<EditOperation>,
+    /// Inline JSON array of edit operations (same contract as MCP `edit_svg`).
+    #[arg(long)]
+    pub ops_json: Option<String>,
 
-    /// JSON file containing edit operations.
+    /// JSON file containing an array of edit operations.
     #[arg(long)]
     pub ops_file: Option<PathBuf>,
 }
 
-/// Parses, edits, and serializes a Qwen-SVG document.
+/// Parses, validates, and (once implemented) edits a Qwen-SVG document.
 pub fn edit_command(args: EditArgs, _output_format: OutputFormat) -> Result<()> {
     info!("Editing: {}", args.input.display());
 
-    if args.op.is_empty() && args.ops_file.is_none() {
+    let operations: Vec<EditOperation> = if let Some(json) = &args.ops_json {
+        serde_json::from_str(json)
+            .map_err(|error| color_eyre::eyre::eyre!("invalid --ops-json: {error}"))?
+    } else if let Some(path) = &args.ops_file {
+        let content = std::fs::read_to_string(path)?;
+        serde_json::from_str(&content).map_err(|error| {
+            color_eyre::eyre::eyre!("invalid operations file {}: {error}", path.display())
+        })?
+    } else {
         return Err(color_eyre::eyre::eyre!(
-            "no edit operations specified; pass --op or --ops-file"
+            "no edit operations specified; pass --ops-json or --ops-file"
         ));
-    }
-    if let Some(path) = &args.ops_file {
-        std::fs::read_to_string(path)?;
-    }
+    };
 
     let _svg_content = std::fs::read_to_string(&args.input)?;
     let _document = parse_qwen_svg(&_svg_content)?;
+    info!("Parsed {} edit operation(s)", operations.len());
 
-    bail!("edit operations (--op/--ops-file) are not implemented yet; use qwen-svg create to generate new documents")
+    bail!(
+        "edit operations (--ops-json/--ops-file) are not implemented yet; use qwen-svg create to generate new documents"
+    )
 }

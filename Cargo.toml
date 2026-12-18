@@ -28,7 +28,7 @@ clap = { version = "4.5", features = ["derive", "env", "string", "wrap_help"] }
 clap_complete = "4.5"
 color-eyre = "0.6"
 
-tokio = { version = "1.38", features = ["full", "tracing"] }
+tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "fs", "io-std", "io-util", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 rmcp = { version = "0.2", features = ["transport-io"] }

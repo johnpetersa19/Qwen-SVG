@@ -12,7 +12,7 @@ thiserror = { workspace = true }
 serde = { workspace = true }
 ts-rs = { workspace = true }
 schemars = { workspace = true }
-roxmltree = "0.12"
+roxmltree = "0.21"
 quick-xml = { workspace = true, features = ["serialize"] }
 
 [dev-dependencies]

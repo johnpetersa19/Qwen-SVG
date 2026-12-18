@@ -553,14 +553,14 @@ pub struct PathData {
 }
 
 impl PathData {
-    pub fn from_string(s: &str) -> Result<Self, crate::svg_parser::ParseError> {
-        crate::svg_parser::parse_path_data(s)
+    pub fn from_string(s: &str) -> Result<Self, crate::parser::ParseError> {
+        crate::parser::parse_path_data(s)
     }
 }
 
 impl std::fmt::Display for PathData {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&crate::svg_parser::path_data_to_string(self))
+        formatter.write_str(&crate::parser::path_data_to_string(self))
     }
 }
 
@@ -1216,10 +1216,10 @@ impl QwenSvgDocument {
     }
 
     pub fn to_svg(&self) -> String {
-        crate::svg_parser::document_to_svg(self)
+        crate::serializer::document_to_svg(self)
     }
 
-    pub fn from_svg(svg: &str) -> Result<Self, crate::svg_parser::ParseError> {
-        crate::svg_parser::parse_qwen_svg(svg)
+    pub fn from_svg(svg: &str) -> Result<Self, crate::parser::ParseError> {
+        crate::parser::parse_qwen_svg(svg)
     }
 }

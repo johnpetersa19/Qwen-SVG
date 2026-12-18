@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core-cli-mcp:
+    name: fmt + clippy + test (core, cli, mcp)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      # -p keeps the GTK4 crate (which needs system libraries) out of this job.
+      - name: Clippy
+        run: >-
+          cargo clippy -p qwen-svg-core -p qwen-svg-cli -p qwen-svg-mcp
+          --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test -p qwen-svg-core -p qwen-svg-cli -p qwen-svg-mcp
+
+  gtk:
+    name: check GTK4 app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install GTK4 / libadwaita
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev gettext
+
+      - name: Check
+        run: cargo check -p qwen-svg-gtk
+
+      - name: Clippy
+        run: cargo clippy -p qwen-svg-gtk --all-targets -- -D warnings
