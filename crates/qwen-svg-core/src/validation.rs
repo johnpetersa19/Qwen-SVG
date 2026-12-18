@@ -162,6 +162,7 @@ fn validate_image(image: &CodeImage, prefix: &str, strict: bool, report: &mut Va
                 element,
                 &image.defs.linear_gradients,
                 &image.defs.radial_gradients,
+                &image.defs.patterns,
                 &defined,
                 prefix,
                 report,
@@ -240,6 +241,7 @@ fn validate_element_references(
     element: &Element,
     linear: &std::collections::HashMap<crate::types::ElementId, crate::types::LinearGradient>,
     radial: &std::collections::HashMap<crate::types::ElementId, crate::types::RadialGradient>,
+    patterns: &std::collections::HashMap<crate::types::ElementId, crate::types::Pattern>,
     defined: &HashSet<String>,
     prefix: &str,
     report: &mut ValidationReport,
@@ -248,6 +250,7 @@ fn validate_element_references(
         element_style(element),
         linear,
         radial,
+        patterns,
         defined,
         prefix,
         report,
@@ -266,7 +269,9 @@ fn validate_element_references(
         }
         Element::Group { children, .. } => {
             for child in children {
-                validate_element_references(child, linear, radial, defined, prefix, report);
+                validate_element_references(
+                    child, linear, radial, patterns, defined, prefix, report,
+                );
             }
         }
         _ => {}
@@ -277,17 +282,26 @@ fn validate_style_references(
     style: &Style,
     linear: &std::collections::HashMap<crate::types::ElementId, crate::types::LinearGradient>,
     radial: &std::collections::HashMap<crate::types::ElementId, crate::types::RadialGradient>,
+    patterns: &std::collections::HashMap<crate::types::ElementId, crate::types::Pattern>,
     defined: &HashSet<String>,
     prefix: &str,
     report: &mut ValidationReport,
 ) {
     for paint in [&style.fill, &style.stroke] {
-        if let Paint::GradientRef(id) = paint {
-            if !linear.contains_key(&crate::types::ElementId::new(id.clone()))
-                && !radial.contains_key(&crate::types::ElementId::new(id.clone()))
-            {
-                report.error(format!("{prefix}: unresolved gradient reference '#{id}'"));
+        match paint {
+            Paint::GradientRef(id) => {
+                if !linear.contains_key(&crate::types::ElementId::new(id.clone()))
+                    && !radial.contains_key(&crate::types::ElementId::new(id.clone()))
+                {
+                    report.error(format!("{prefix}: unresolved gradient reference '#{id}'"));
+                }
             }
+            Paint::PatternRef(id)
+                if !patterns.contains_key(&crate::types::ElementId::new(id.clone())) =>
+            {
+                report.error(format!("{prefix}: unresolved pattern reference '#{id}'"));
+            }
+            _ => {}
         }
     }
     for value in [

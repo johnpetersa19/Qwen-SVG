@@ -1995,7 +1995,13 @@ fn write_text_content_element<W: std::io::Write>(
 }
 
 fn write_defs<W: std::io::Write>(writer: &mut Writer<W>, defs: &Defs) -> quick_xml::Result<()> {
-    if defs.linear_gradients.is_empty() && defs.radial_gradients.is_empty() {
+    if defs.linear_gradients.is_empty()
+        && defs.radial_gradients.is_empty()
+        && defs.clip_paths.is_empty()
+        && defs.masks.is_empty()
+        && defs.filters.is_empty()
+        && defs.patterns.is_empty()
+    {
         return Ok(());
     }
 
@@ -2005,6 +2011,18 @@ fn write_defs<W: std::io::Write>(writer: &mut Writer<W>, defs: &Defs) -> quick_x
     }
     for grad in defs.radial_gradients.values() {
         write_radial_gradient(writer, grad)?;
+    }
+    for clip in defs.clip_paths.values() {
+        write_clip_path(writer, clip)?;
+    }
+    for mask in defs.masks.values() {
+        write_mask(writer, mask)?;
+    }
+    for filter in defs.filters.values() {
+        write_filter(writer, filter)?;
+    }
+    for pattern in defs.patterns.values() {
+        write_pattern(writer, pattern)?;
     }
     writer.write_event(Event::End(BytesEnd::new("defs")))?;
     Ok(())
@@ -2548,6 +2566,188 @@ fn gradient_units_attr(units: GradientUnits) -> &'static str {
         GradientUnits::ObjectBoundingBox => "objectBoundingBox",
         GradientUnits::UserSpaceOnUse => "userSpaceOnUse",
     }
+}
+
+fn clip_path_units_attr(units: ClipPathUnits) -> &'static str {
+    match units {
+        ClipPathUnits::UserSpaceOnUse => "userSpaceOnUse",
+        ClipPathUnits::ObjectBoundingBox => "objectBoundingBox",
+    }
+}
+
+fn mask_units_attr(units: MaskUnits) -> &'static str {
+    match units {
+        MaskUnits::UserSpaceOnUse => "userSpaceOnUse",
+        MaskUnits::ObjectBoundingBox => "objectBoundingBox",
+    }
+}
+
+fn mask_content_units_attr(units: MaskContentUnits) -> &'static str {
+    match units {
+        MaskContentUnits::UserSpaceOnUse => "userSpaceOnUse",
+        MaskContentUnits::ObjectBoundingBox => "objectBoundingBox",
+    }
+}
+
+fn filter_units_attr(units: FilterUnits) -> &'static str {
+    match units {
+        FilterUnits::UserSpaceOnUse => "userSpaceOnUse",
+        FilterUnits::ObjectBoundingBox => "objectBoundingBox",
+    }
+}
+
+fn filter_primitive_units_attr(units: FilterPrimitiveUnits) -> &'static str {
+    match units {
+        FilterPrimitiveUnits::UserSpaceOnUse => "userSpaceOnUse",
+        FilterPrimitiveUnits::ObjectBoundingBox => "objectBoundingBox",
+    }
+}
+
+fn pattern_units_attr(units: PatternUnits) -> &'static str {
+    match units {
+        PatternUnits::UserSpaceOnUse => "userSpaceOnUse",
+        PatternUnits::ObjectBoundingBox => "objectBoundingBox",
+    }
+}
+
+fn pattern_content_units_attr(units: PatternContentUnits) -> &'static str {
+    match units {
+        PatternContentUnits::UserSpaceOnUse => "userSpaceOnUse",
+        PatternContentUnits::ObjectBoundingBox => "objectBoundingBox",
+    }
+}
+
+fn write_clip_path<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    clip: &ClipPath,
+) -> quick_xml::Result<()> {
+    let mut cp = BytesStart::new("clipPath");
+    cp.push_attribute(("id", clip.id.0.as_str()));
+    cp.push_attribute(("clipPathUnits", clip_path_units_attr(clip.clip_path_units)));
+    writer.write_event(Event::Start(cp))?;
+    for elem in &clip.elements {
+        write_element(writer, elem)?;
+    }
+    writer.write_event(Event::End(BytesEnd::new("clipPath")))?;
+    Ok(())
+}
+
+fn write_mask<W: std::io::Write>(writer: &mut Writer<W>, mask: &Mask) -> quick_xml::Result<()> {
+    let mut m = BytesStart::new("mask");
+    m.push_attribute(("id", mask.id.0.as_str()));
+    m.push_attribute(("maskUnits", mask_units_attr(mask.mask_units)));
+    m.push_attribute((
+        "maskContentUnits",
+        mask_content_units_attr(mask.mask_content_units),
+    ));
+    m.push_attribute(("x", mask.x.to_string().as_str()));
+    m.push_attribute(("y", mask.y.to_string().as_str()));
+    m.push_attribute(("width", mask.width.to_string().as_str()));
+    m.push_attribute(("height", mask.height.to_string().as_str()));
+    writer.write_event(Event::Start(m))?;
+    for elem in &mask.elements {
+        write_element(writer, elem)?;
+    }
+    writer.write_event(Event::End(BytesEnd::new("mask")))?;
+    Ok(())
+}
+
+fn write_filter<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    filter: &Filter,
+) -> quick_xml::Result<()> {
+    let mut f = BytesStart::new("filter");
+    f.push_attribute(("id", filter.id.0.as_str()));
+    f.push_attribute(("filterUnits", filter_units_attr(filter.filter_units)));
+    f.push_attribute((
+        "primitiveUnits",
+        filter_primitive_units_attr(filter.primitive_units),
+    ));
+    f.push_attribute(("x", filter.x.to_string().as_str()));
+    f.push_attribute(("y", filter.y.to_string().as_str()));
+    f.push_attribute(("width", filter.width.to_string().as_str()));
+    f.push_attribute(("height", filter.height.to_string().as_str()));
+    writer.write_event(Event::Start(f))?;
+    for primitive in &filter.primitives {
+        write_filter_primitive(writer, primitive)?;
+    }
+    writer.write_event(Event::End(BytesEnd::new("filter")))?;
+    Ok(())
+}
+
+fn write_filter_primitive<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    primitive: &FilterPrimitive,
+) -> quick_xml::Result<()> {
+    match primitive {
+        FilterPrimitive::GaussianBlur {
+            in_,
+            std_deviation,
+            result,
+        } => {
+            let mut fe = BytesStart::new("feGaussianBlur");
+            fe.push_attribute(("in", in_.as_str()));
+            fe.push_attribute(("stdDeviation", std_deviation.to_string().as_str()));
+            if let Some(result) = result {
+                fe.push_attribute(("result", result.as_str()));
+            }
+            writer.write_event(Event::Empty(fe))?;
+        }
+        FilterPrimitive::Offset {
+            in_,
+            dx,
+            dy,
+            result,
+        } => {
+            let mut fe = BytesStart::new("feOffset");
+            fe.push_attribute(("in", in_.as_str()));
+            fe.push_attribute(("dx", dx.to_string().as_str()));
+            fe.push_attribute(("dy", dy.to_string().as_str()));
+            if let Some(result) = result {
+                fe.push_attribute(("result", result.as_str()));
+            }
+            writer.write_event(Event::Empty(fe))?;
+        }
+        FilterPrimitive::Blend {
+            in_,
+            in2,
+            mode,
+            result,
+        } => {
+            let mut fe = BytesStart::new("feBlend");
+            fe.push_attribute(("in", in_.as_str()));
+            fe.push_attribute(("in2", in2.as_str()));
+            fe.push_attribute(("mode", format!("{:?}", mode).to_lowercase().as_str()));
+            if let Some(result) = result {
+                fe.push_attribute(("result", result.as_str()));
+            }
+            writer.write_event(Event::Empty(fe))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_pattern<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    pattern: &Pattern,
+) -> quick_xml::Result<()> {
+    let mut p = BytesStart::new("pattern");
+    p.push_attribute(("id", pattern.id.0.as_str()));
+    p.push_attribute(("patternUnits", pattern_units_attr(pattern.pattern_units)));
+    p.push_attribute((
+        "patternContentUnits",
+        pattern_content_units_attr(pattern.pattern_content_units),
+    ));
+    p.push_attribute(("x", pattern.x.to_string().as_str()));
+    p.push_attribute(("y", pattern.y.to_string().as_str()));
+    p.push_attribute(("width", pattern.width.to_string().as_str()));
+    p.push_attribute(("height", pattern.height.to_string().as_str()));
+    writer.write_event(Event::Start(p))?;
+    for elem in &pattern.elements {
+        write_element(writer, elem)?;
+    }
+    writer.write_event(Event::End(BytesEnd::new("pattern")))?;
+    Ok(())
 }
 
 fn animated_attribute_name(attribute: &AnimatedAttribute) -> String {
