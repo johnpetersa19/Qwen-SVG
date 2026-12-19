@@ -24,11 +24,11 @@ pub struct EditArgs {
     pub output: Option<PathBuf>,
 
     /// Inline JSON array of edit operations (same contract as MCP `edit_svg`).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "ops_file")]
     pub ops_json: Option<String>,
 
     /// JSON file containing an array of edit operations.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "ops_json")]
     pub ops_file: Option<PathBuf>,
 }
 
@@ -92,6 +92,7 @@ pub fn edit_command(args: EditArgs, output_format: OutputFormat) -> Result<()> {
                 "file": output_path,
                 "applied": outcome.applied,
                 "total": operations.len(),
+                "created_ids": outcome.created_ids,
                 "failures": failures,
                 "success": success,
             });

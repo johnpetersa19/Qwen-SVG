@@ -4,14 +4,25 @@ use crate::types::*;
 use roxmltree::Node;
 
 use super::transform::parse_transform;
-use super::Result;
+use super::{ParseError, Result};
 
 pub(crate) fn parse_color(s: &str) -> Result<Color> {
     let s = s.trim();
+    if s.is_empty() {
+        return Err(ParseError::InvalidAttribute(
+            "empty color value".to_string(),
+        ));
+    }
     if s == "none" || s == "transparent" {
         return Ok(Color::None);
     }
-    if s.starts_with('#') {
+    if let Some(hex) = s.strip_prefix('#') {
+        let valid_len = matches!(hex.len(), 3 | 4 | 6 | 8);
+        if !valid_len || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ParseError::InvalidAttribute(format!(
+                "invalid hex color '{s}'"
+            )));
+        }
         return Ok(Color::Hex(s.to_string()));
     }
     if s.starts_with("rgb(") && s.ends_with(")") {

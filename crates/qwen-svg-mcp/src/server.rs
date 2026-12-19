@@ -1,7 +1,10 @@
 //! MCP server implementation.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+/// Maximum SVG input file size accepted by MCP tools (16 MiB).
+const MAX_SVG_BYTES: u64 = 16 * 1024 * 1024;
 
 use anyhow::Result;
 use qwen_svg_core::edit::apply_operations;
@@ -120,23 +123,60 @@ impl McpServer {
             }
         }
 
-        if resolved.exists() {
-            let canonical = resolved.canonicalize().map_err(|error| {
-                McpError::internal_error(
-                    format!("failed to resolve '{raw}': {error}"),
-                    Some(serde_json::json!({ "path": raw })),
-                )
-            })?;
-            if !canonical.starts_with(&root) {
-                return Err(McpError::invalid_params(
-                    format!("path '{raw}' escapes the sandbox root"),
-                    Some(serde_json::json!({ "path": raw })),
-                ));
+        // Verify the target itself (or its deepest existing ancestor when
+        // creating a new file) so symlinks inside the root cannot escape it.
+        let mut probe = resolved.as_path();
+        loop {
+            if probe.exists() || probe.symlink_metadata().is_ok() {
+                let canonical = probe.canonicalize().map_err(|error| {
+                    McpError::internal_error(
+                        format!("failed to resolve '{raw}': {error}"),
+                        Some(serde_json::json!({ "path": raw })),
+                    )
+                })?;
+                if !canonical.starts_with(&root) {
+                    return Err(McpError::invalid_params(
+                        format!("path '{raw}' escapes the sandbox root"),
+                        Some(serde_json::json!({ "path": raw })),
+                    ));
+                }
+                let suffix = resolved
+                    .strip_prefix(probe)
+                    .unwrap_or_else(|_| Path::new(""));
+                if suffix.as_os_str().is_empty() {
+                    return Ok(canonical);
+                }
+                return Ok(canonical.join(suffix));
             }
-            return Ok(canonical);
+            match probe.parent() {
+                Some(parent) => probe = parent,
+                None => return Ok(resolved),
+            }
         }
+    }
 
-        Ok(resolved)
+    async fn read_svg_bounded(&self, path: &Path, display: &str) -> Result<String, McpError> {
+        let meta = tokio::fs::metadata(path).await.map_err(|error| {
+            McpError::internal_error(
+                format!("failed to stat {display}: {error}"),
+                Some(serde_json::json!({ "file": display })),
+            )
+        })?;
+        if meta.len() > MAX_SVG_BYTES {
+            return Err(McpError::invalid_params(
+                format!(
+                    "file '{display}' exceeds maximum allowed size ({} > {MAX_SVG_BYTES} bytes)",
+                    meta.len()
+                ),
+                Some(serde_json::json!({ "file": display })),
+            ));
+        }
+        tokio::fs::read_to_string(path).await.map_err(|error| {
+            McpError::internal_error(
+                format!("failed to read {display}: {error}"),
+                Some(serde_json::json!({ "file": display })),
+            )
+        })
     }
 
     /// Creates a document on the filesystem.
@@ -194,20 +234,15 @@ impl McpServer {
     /// Validates a document on the filesystem.
     async fn validate_svg(&self, params: ValidateSvgParams) -> Result<ValidateSvgResult, McpError> {
         let resolved = self.resolve_path(&params.file)?;
-        let content = tokio::fs::read_to_string(&resolved)
-            .await
-            .map_err(|error| {
-                McpError::internal_error(
-                    format!("failed to read {}: {error}", params.file),
-                    Some(serde_json::json!({ "file": params.file })),
-                )
-            })?;
+        let content = self.read_svg_bounded(&resolved, &params.file).await?;
+        let strict = params.strict.unwrap_or(false);
+        let file = params.file;
 
-        Ok(match parse_qwen_svg(&content) {
+        tokio::task::spawn_blocking(move || match parse_qwen_svg(&content) {
             Ok(document) => {
-                let report = validate_document(&document, params.strict.unwrap_or(false));
+                let report = validate_document(&document, strict);
                 ValidateSvgResult {
-                    file: params.file,
+                    file,
                     valid: report.is_valid(),
                     doc_type: document.kind_name().to_string(),
                     errors: report.errors,
@@ -215,47 +250,51 @@ impl McpServer {
                 }
             }
             Err(error) => ValidateSvgResult {
-                file: params.file,
+                file,
                 valid: false,
                 doc_type: "unknown".to_string(),
                 errors: vec![error.to_string()],
                 warnings: vec![],
             },
         })
+        .await
+        .map_err(|error| McpError::internal_error(format!("validation task failed: {error}"), None))
     }
 
     /// Applies a batch of edit operations to a document on the filesystem.
     async fn edit_svg(&self, params: EditSvgParams) -> Result<EditSvgResult, McpError> {
         let path = self.resolve_path(&params.file)?;
-        let content = tokio::fs::read_to_string(&path).await.map_err(|error| {
-            McpError::internal_error(
-                format!("failed to read {}: {error}", params.file),
-                Some(serde_json::json!({ "file": params.file })),
-            )
-        })?;
-        let mut document = parse_qwen_svg(&content).map_err(|error| {
-            McpError::invalid_params(
-                format!("failed to parse {}: {error}", params.file),
-                Some(serde_json::json!({ "file": params.file })),
-            )
-        })?;
+        let content = self.read_svg_bounded(&path, &params.file).await?;
+        let file = params.file;
+        let file_for_task = file.clone();
+        let operations = params.operations;
+        let total = operations.len();
 
-        let total = params.operations.len();
-        let outcome = apply_operations(&mut document, &params.operations);
+        let (outcome, serialized) = tokio::task::spawn_blocking(move || {
+            let mut document = parse_qwen_svg(&content).map_err(|error| {
+                McpError::invalid_params(
+                    format!("failed to parse {file_for_task}: {error}"),
+                    Some(serde_json::json!({ "file": file_for_task })),
+                )
+            })?;
+            let outcome = apply_operations(&mut document, &operations);
+            let serialized = (outcome.applied > 0).then(|| document_to_svg(&document));
+            Ok::<_, McpError>((outcome, serialized))
+        })
+        .await
+        .map_err(|error| McpError::internal_error(format!("edit task failed: {error}"), None))??;
         let success = outcome.failures.is_empty();
-        if outcome.applied > 0 {
-            tokio::fs::write(&path, document_to_svg(&document))
-                .await
-                .map_err(|error| {
-                    McpError::internal_error(
-                        format!("failed to write {}: {error}", params.file),
-                        Some(serde_json::json!({ "file": params.file })),
-                    )
-                })?;
+        if let Some(svg) = serialized {
+            tokio::fs::write(&path, svg).await.map_err(|error| {
+                McpError::internal_error(
+                    format!("failed to write {file}: {error}"),
+                    Some(serde_json::json!({ "file": file })),
+                )
+            })?;
         }
 
         Ok(EditSvgResult {
-            file: params.file,
+            file,
             applied: outcome.applied,
             total,
             created_ids: outcome.created_ids,
@@ -286,18 +325,7 @@ impl McpServer {
 
         let input = self.resolve_path(&params.file)?;
         let output = self.resolve_path(&params.output)?;
-        let content = tokio::fs::read_to_string(&input).await.map_err(|error| {
-            McpError::internal_error(
-                format!("failed to read {}: {error}", params.file),
-                Some(serde_json::json!({ "file": params.file })),
-            )
-        })?;
-        let document = parse_qwen_svg(&content).map_err(|error| {
-            McpError::invalid_params(
-                format!("failed to parse {}: {error}", params.file),
-                Some(serde_json::json!({ "file": params.file })),
-            )
-        })?;
+        let content = self.read_svg_bounded(&input, &params.file).await?;
 
         let options = RenderOptions {
             scale: params.scale.unwrap_or(1.0),
@@ -309,12 +337,25 @@ impl McpServer {
                 .map(parse_hex_background)
                 .transpose()?,
         };
-        let png = render_png(&document, &options).map_err(|error| {
-            McpError::internal_error(
-                format!("failed to render {}: {error}", params.file),
-                Some(serde_json::json!({ "file": params.file })),
-            )
-        })?;
+        let file_for_task = params.file.clone();
+        let png = tokio::task::spawn_blocking(move || {
+            let document = parse_qwen_svg(&content).map_err(|error| {
+                McpError::invalid_params(
+                    format!("failed to parse {file_for_task}: {error}"),
+                    Some(serde_json::json!({ "file": file_for_task })),
+                )
+            })?;
+            render_png(&document, &options).map_err(|error| {
+                McpError::internal_error(
+                    format!("failed to render {file_for_task}: {error}"),
+                    Some(serde_json::json!({ "file": file_for_task })),
+                )
+            })
+        })
+        .await
+        .map_err(|error| {
+            McpError::internal_error(format!("render task failed: {error}"), None)
+        })??;
         let (width, height) = png_dimensions(&png);
         tokio::fs::write(&output, &png).await.map_err(|error| {
             McpError::internal_error(
@@ -354,28 +395,32 @@ impl ServerHandler for McpServer {
         _request: Option<PaginatedRequestParam>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(vec![
-            Tool::new(
-                "create_svg",
-                "Create a Qwen-SVG document on the local filesystem.",
-                input_schema::<CreateSvgParams>(),
-            ),
-            Tool::new(
-                "validate_svg",
-                "Parse and validate a Qwen-SVG document on the local filesystem.",
-                input_schema::<ValidateSvgParams>(),
-            ),
-            Tool::new(
-                "edit_svg",
-                "Apply a batch of edit operations (same contract as the CLI --ops-json) to a Qwen-SVG document on the local filesystem.",
-                input_schema::<EditSvgParams>(),
-            ),
-            Tool::new(
-                "render_svg",
-                "Render a Qwen-SVG document to a PNG image on the local filesystem.",
-                input_schema::<RenderSvgParams>(),
-            ),
-        ]))
+        static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
+        let tools = TOOLS.get_or_init(|| {
+            vec![
+                Tool::new(
+                    "create_svg",
+                    "Create a Qwen-SVG document on the local filesystem.",
+                    input_schema::<CreateSvgParams>(),
+                ),
+                Tool::new(
+                    "validate_svg",
+                    "Parse and validate a Qwen-SVG document on the local filesystem.",
+                    input_schema::<ValidateSvgParams>(),
+                ),
+                Tool::new(
+                    "edit_svg",
+                    "Apply a batch of edit operations (same contract as the CLI --ops-json) to a Qwen-SVG document on the local filesystem.",
+                    input_schema::<EditSvgParams>(),
+                ),
+                Tool::new(
+                    "render_svg",
+                    "Render a Qwen-SVG document to a PNG image on the local filesystem.",
+                    input_schema::<RenderSvgParams>(),
+                ),
+            ]
+        });
+        Ok(ListToolsResult::with_all_items(tools.clone()))
     }
 
     async fn call_tool(
@@ -423,10 +468,8 @@ fn parse_hex_background(value: &str) -> Result<[u8; 3], McpError> {
     }
     let mut bytes = [0u8; 3];
     for (index, chunk) in hex.as_bytes().chunks(2).enumerate() {
-        let value = std::str::from_utf8(chunk)
-            .expect("hex digits are valid UTF-8")
-            .to_ascii_lowercase();
-        bytes[index] = u8::from_str_radix(&value, 16)
+        let pair = std::str::from_utf8(chunk).expect("hex digits are valid UTF-8");
+        bytes[index] = u8::from_str_radix(pair, 16)
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
     }
     Ok(bytes)
@@ -520,6 +563,21 @@ mod tests {
             .await;
 
         let error = result.expect_err("path traversal should be rejected");
+        assert!(error.to_string().contains("sandbox"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sandbox_rejects_symlink_parent_for_new_file() {
+        let root = tempfile::tempdir().expect("root tempdir");
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        let link = root.path().join("escape");
+        std::os::unix::fs::symlink(outside.path(), &link).expect("symlink should be created");
+
+        let server = McpServer::new().with_root(root.path().to_path_buf());
+        let error = server
+            .resolve_path("escape/new.svg")
+            .expect_err("symlink parent escape must be rejected");
         assert!(error.to_string().contains("sandbox"));
     }
 

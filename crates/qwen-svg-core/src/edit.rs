@@ -2,11 +2,12 @@
 //! and the MCP `edit_svg` tool.
 //!
 //! The CLI and the MCP server deserialize the exact same `EditOperation`
-//! enum, so both interfaces accept identical JSON payloads. Execution of the
-//! operations against a parsed document lands with the vector-editing phase
-//! (see ROTEIRO_CLI_TOOL_RUST.md, Fase 3); for now callers can validate and
-//! round-trip the operations without applying them.
+//! enum, so both interfaces accept identical JSON payloads and execute them
+//! through [`apply_operations`].
 
+use std::collections::HashSet;
+
+pub use crate::geometry::BooleanOpKind;
 use crate::parser::parse_path_data;
 use crate::types::{
     BandBin, BandWindow, CodeAudio, CodeImage, CosineBin, CosineWindow, Element, ElementId, Layer,
@@ -108,16 +109,6 @@ pub enum PaintParams {
     GradientRef { id: String },
     PatternRef { id: String },
     None,
-}
-
-/// Which boolean operation to run between two paths.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export)]
-#[serde(rename_all = "snake_case")]
-pub enum BooleanOpKind {
-    Union,
-    Difference,
-    Intersection,
 }
 
 /// Affine transform as a 6-element matrix `[a, b, c, d, e, f]`.
@@ -309,14 +300,15 @@ fn apply_layer_operation(image: &mut CodeImage, operation: &EditOperation) -> La
             style,
         } => {
             let data = parse_path_data(path_data).map_err(|error| error.to_string())?;
+            let resolved_style = style_from_params(style.as_ref())?;
+            let id = generate_unique_id(image, "path");
+            let created_id = id.0.clone();
             let layer = find_layer_mut(&mut image.layers, layer_id)
                 .ok_or_else(|| format!("layer '{layer_id}' not found"))?;
-            let id = ElementId::generate("path");
-            let created_id = id.0.clone();
             layer.elements.push(Element::Path {
                 id,
                 data,
-                style: style_from_params(style.clone()),
+                style: resolved_style,
             });
             Ok(Some(created_id))
         }
@@ -361,6 +353,7 @@ fn apply_layer_operation(image: &mut CodeImage, operation: &EditOperation) -> La
             element_id,
             opacity,
         } => {
+            validate_opacity(*opacity)?;
             with_element_style(&mut image.layers, element_id, |style| {
                 style.opacity = *opacity;
             })?;
@@ -380,9 +373,26 @@ fn apply_layer_operation(image: &mut CodeImage, operation: &EditOperation) -> La
             element_ids,
             group_id,
         } => {
+            if image.layers.is_empty() {
+                return Err("document has no layers".to_string());
+            }
+            if id_exists_in_image(image, group_id) {
+                return Err(format!("element id '{group_id}' already exists"));
+            }
+            let mut unique_ids = HashSet::with_capacity(element_ids.len());
             for id in element_ids {
-                if with_element_in_layers(&mut image.layers, id).is_err() {
+                if !unique_ids.insert(id.as_str()) {
+                    return Err(format!("duplicate element id '{id}' in group operation"));
+                }
+                if !element_exists_in_layers(&image.layers, id) {
                     return Err(format!("element '{id}' not found"));
+                }
+            }
+            for id in element_ids {
+                if has_selected_ancestor(&image.layers, id, &unique_ids) {
+                    return Err(format!(
+                        "element '{id}' is nested inside another element being grouped"
+                    ));
                 }
             }
             let mut children = Vec::with_capacity(element_ids.len());
@@ -411,7 +421,7 @@ fn apply_layer_operation(image: &mut CodeImage, operation: &EditOperation) -> La
             Err(format!("group '{group_id}' not found"))
         }
         EditOperation::AddLayer { name } => {
-            let id = ElementId::generate("layer");
+            let id = generate_unique_id(image, "layer");
             let created_id = id.0.clone();
             image.layers.push(Layer {
                 id,
@@ -437,14 +447,14 @@ fn apply_layer_operation(image: &mut CodeImage, operation: &EditOperation) -> La
             right_id,
             operation,
         } => {
-            let left = take_path_data(&mut image.layers, left_id)?;
-            let right = take_path_data(&mut image.layers, right_id)?;
-            let kind = match operation {
-                BooleanOpKind::Union => crate::geometry::BooleanOpKind::Union,
-                BooleanOpKind::Difference => crate::geometry::BooleanOpKind::Difference,
-                BooleanOpKind::Intersection => crate::geometry::BooleanOpKind::Intersection,
-            };
-            let combined = crate::geometry::boolean_op(&left, &right, kind)
+            if left_id == right_id {
+                return Err(format!(
+                    "boolean_op requires distinct elements (got '{left_id}' for both sides)"
+                ));
+            }
+            let left = read_path_data(&image.layers, left_id)?;
+            let right = read_path_data(&image.layers, right_id)?;
+            let combined = crate::geometry::boolean_op(&left, &right, *operation)
                 .map_err(|error| error.to_string())?;
 
             // The result replaces the left element; the right one is consumed.
@@ -460,7 +470,7 @@ fn apply_layer_operation(image: &mut CodeImage, operation: &EditOperation) -> La
             element_id,
             tolerance,
         } => {
-            let data = take_path_data(&mut image.layers, element_id)?;
+            let data = read_path_data(&image.layers, element_id)?;
             let simplified = crate::geometry::simplify_path(&data, tolerance.unwrap_or(1.0));
             let element = with_element_in_layers(&mut image.layers, element_id)?;
             match element {
@@ -542,21 +552,74 @@ fn find_layer_mut<'a>(layers: &'a mut [Layer], layer_id: &str) -> Option<&'a mut
 }
 
 fn element_id(element: &Element) -> &str {
-    match element {
-        Element::Path { id, .. }
-        | Element::Rect { id, .. }
-        | Element::Circle { id, .. }
-        | Element::Ellipse { id, .. }
-        | Element::Polygon { id, .. }
-        | Element::Polyline { id, .. }
-        | Element::Line { id, .. }
-        | Element::Group { id, .. }
-        | Element::Text { id, .. }
-        | Element::TSpan { id, .. }
-        | Element::TextPath { id, .. }
-        | Element::Use { id, .. }
-        | Element::Image { id, .. } => &id.0,
+    crate::validation::element_id(element).0.as_str()
+}
+
+fn generate_unique_id(image: &CodeImage, prefix: &str) -> ElementId {
+    loop {
+        let candidate = ElementId::generate(prefix);
+        if !id_exists_in_image(image, &candidate.0) {
+            return candidate;
+        }
     }
+}
+
+fn id_exists_in_image(image: &CodeImage, id: &str) -> bool {
+    let key = ElementId::new(id);
+    if image.defs.linear_gradients.contains_key(&key)
+        || image.defs.radial_gradients.contains_key(&key)
+        || image.defs.clip_paths.contains_key(&key)
+        || image.defs.masks.contains_key(&key)
+        || image.defs.filters.contains_key(&key)
+        || image.defs.patterns.contains_key(&key)
+    {
+        return true;
+    }
+    image
+        .layers
+        .iter()
+        .any(|layer| layer.id.0 == id || find_element_ref(&layer.elements, id).is_some())
+}
+
+fn element_exists_in_layers(layers: &[Layer], id: &str) -> bool {
+    layers
+        .iter()
+        .any(|layer| find_element_ref(&layer.elements, id).is_some())
+}
+
+fn find_element_ref<'a>(elements: &'a [Element], id: &str) -> Option<&'a Element> {
+    for element in elements {
+        if element_id(element) == id {
+            return Some(element);
+        }
+        if let Element::Group { children, .. } = element {
+            if let Some(found) = find_element_ref(children, id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn has_selected_ancestor(layers: &[Layer], target_id: &str, selected: &HashSet<&str>) -> bool {
+    fn visit(elements: &[Element], target_id: &str, selected: &HashSet<&str>, under: bool) -> bool {
+        for element in elements {
+            let id = element_id(element);
+            if id == target_id {
+                return under;
+            }
+            if let Element::Group { children, .. } = element {
+                let child_under = under || selected.contains(id);
+                if visit(children, target_id, selected, child_under) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    layers
+        .iter()
+        .any(|layer| visit(&layer.elements, target_id, selected, false))
 }
 
 fn find_element_mut<'a>(elements: &'a mut [Element], id: &str) -> Option<&'a mut Element> {
@@ -639,9 +702,12 @@ fn element_style_mut(element: &mut Element) -> &mut Style {
     }
 }
 
-/// Removes an element from the layers and returns its path data.
-fn take_path_data(layers: &mut [Layer], id: &str) -> Result<PathData, String> {
-    let element = with_element_in_layers(layers, id)?;
+/// Clones the path data of an existing path element without removing it.
+fn read_path_data(layers: &[Layer], id: &str) -> Result<PathData, String> {
+    let element = layers
+        .iter()
+        .find_map(|layer| find_element_ref(&layer.elements, id))
+        .ok_or_else(|| format!("element '{id}' not found"))?;
     match element {
         Element::Path { data, .. } => Ok(data.clone()),
         _ => Err(format!("element '{id}' is not a path")),
@@ -656,9 +722,7 @@ fn ungroup_in(elements: &mut Vec<Element>, group_id: &str) -> bool {
                 Element::Group { children, .. } => children,
                 _ => unreachable!("checked above"),
             };
-            for (offset, child) in children.into_iter().enumerate() {
-                elements.insert(index + offset, child);
-            }
+            elements.splice(index..index, children);
             return true;
         }
         if let Element::Group { children, .. } = &mut elements[index] {
@@ -670,27 +734,40 @@ fn ungroup_in(elements: &mut Vec<Element>, group_id: &str) -> bool {
     false
 }
 
-fn style_from_params(params: Option<StyleParams>) -> Style {
+fn validate_opacity(opacity: f32) -> Result<(), String> {
+    if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+        return Err(format!(
+            "opacity must be finite and within [0.0, 1.0] (got {opacity})"
+        ));
+    }
+    Ok(())
+}
+
+fn style_from_params(params: Option<&StyleParams>) -> Result<Style, String> {
     let mut style = Style::default();
     if let Some(params) = params {
-        if let Some(fill) = params.fill {
-            if let Ok(paint) = paint_from_params(&fill) {
-                style.fill = paint;
-            }
+        if let Some(fill) = &params.fill {
+            style.fill =
+                paint_from_params(fill).map_err(|message| format!("invalid fill: {message}"))?;
         }
-        if let Some(stroke) = params.stroke {
-            if let Ok(paint) = paint_from_params(&stroke) {
-                style.stroke = paint;
-            }
+        if let Some(stroke) = &params.stroke {
+            style.stroke = paint_from_params(stroke)
+                .map_err(|message| format!("invalid stroke: {message}"))?;
         }
         if let Some(stroke_width) = params.stroke_width {
+            if !stroke_width.is_finite() || stroke_width < 0.0 {
+                return Err(format!(
+                    "stroke_width must be finite and non-negative (got {stroke_width})"
+                ));
+            }
             style.stroke_width = stroke_width;
         }
         if let Some(opacity) = params.opacity {
+            validate_opacity(opacity)?;
             style.opacity = opacity;
         }
     }
-    style
+    Ok(style)
 }
 
 fn paint_from_params(params: &PaintParams) -> Result<Paint, String> {
@@ -959,8 +1036,11 @@ mod tests {
             }],
         );
         assert_eq!(outcome.applied, 1);
-
-        assert_eq!(outcome.created_ids, vec!["layer-1".to_string()]);
+        assert_eq!(outcome.created_ids.len(), 1);
+        assert_ne!(
+            outcome.created_ids[0], "layer-1",
+            "new layer id must not collide with existing layer-1"
+        );
         let layer_id = outcome.created_ids[0].clone();
 
         let outcome = apply_operations(
@@ -1168,5 +1248,119 @@ mod tests {
             }
             _ => panic!("expected audio document"),
         }
+    }
+
+    #[test]
+    fn group_rejects_duplicates_and_collisions_without_mutating() {
+        let mut document = image_document();
+        let added = apply_operations(
+            &mut document,
+            &[EditOperation::AddPath {
+                layer_id: "layer-1".to_string(),
+                path_data: "M 0 0 L 10 10 Z".to_string(),
+                style: None,
+            }],
+        );
+        let id = added.created_ids[0].clone();
+
+        let dup = apply_operations(
+            &mut document,
+            &[EditOperation::Group {
+                element_ids: vec![id.clone(), id.clone()],
+                group_id: "g-dup".to_string(),
+            }],
+        );
+        assert_eq!(dup.applied, 0);
+        assert_eq!(dup.failures.len(), 1);
+        assert!(matches!(
+            &document,
+            QwenSvgDocument::Image(img) if img.layers[0].elements.len() == 1
+        ));
+
+        let collision = apply_operations(
+            &mut document,
+            &[EditOperation::Group {
+                element_ids: vec![id.clone()],
+                group_id: "layer-1".to_string(),
+            }],
+        );
+        assert_eq!(collision.applied, 0);
+        assert_eq!(collision.failures.len(), 1);
+    }
+
+    #[test]
+    fn boolean_op_rejects_same_element_without_deleting_it() {
+        let mut document = image_document();
+        let added = apply_operations(
+            &mut document,
+            &[EditOperation::AddPath {
+                layer_id: "layer-1".to_string(),
+                path_data: "M 0 0 L 10 0 L 10 10 L 0 10 Z".to_string(),
+                style: None,
+            }],
+        );
+        let id = added.created_ids[0].clone();
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::BooleanOp {
+                left_id: id.clone(),
+                right_id: id,
+                operation: BooleanOpKind::Union,
+            }],
+        );
+        assert_eq!(outcome.applied, 0);
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(matches!(
+            &document,
+            QwenSvgDocument::Image(img) if img.layers[0].elements.len() == 1
+        ));
+    }
+
+    #[test]
+    fn add_path_rejects_invalid_color_and_set_opacity_rejects_out_of_range() {
+        let mut document = image_document();
+        let bad_color = apply_operations(
+            &mut document,
+            &[EditOperation::AddPath {
+                layer_id: "layer-1".to_string(),
+                path_data: "M 0 0 L 5 5".to_string(),
+                style: Some(StyleParams {
+                    fill: Some(PaintParams::Color {
+                        color: "#zz0000".to_string(),
+                    }),
+                    stroke: None,
+                    stroke_width: None,
+                    opacity: None,
+                }),
+            }],
+        );
+        assert_eq!(bad_color.applied, 0);
+        assert_eq!(bad_color.failures.len(), 1);
+
+        let added = apply_operations(
+            &mut document,
+            &[EditOperation::AddPath {
+                layer_id: "layer-1".to_string(),
+                path_data: "M 0 0 L 5 5".to_string(),
+                style: None,
+            }],
+        );
+        let id = added.created_ids[0].clone();
+        let bad_opacity = apply_operations(
+            &mut document,
+            &[
+                EditOperation::SetOpacity {
+                    element_id: id.clone(),
+                    opacity: 1.5,
+                },
+                EditOperation::SetOpacity {
+                    element_id: id,
+                    opacity: f32::NAN,
+                },
+            ],
+        );
+        assert_eq!(bad_opacity.applied, 0);
+        assert_eq!(bad_opacity.failures.len(), 2);
     }
 }

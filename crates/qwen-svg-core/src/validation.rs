@@ -116,37 +116,37 @@ fn validate_image(image: &CodeImage, prefix: &str, strict: bool, report: &mut Va
         return;
     }
 
-    let mut defined = HashSet::new();
-    let mut seen = HashSet::new();
-    let mut duplicates = Vec::new();
+    let mut defined: HashSet<&str> = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut duplicates: Vec<&str> = Vec::new();
 
     for gradient in image.defs.linear_gradients.keys() {
-        record_id(gradient.0.clone(), &mut seen, &mut duplicates);
-        defined.insert(gradient.0.clone());
+        record_id(gradient.0.as_str(), &mut seen, &mut duplicates);
+        defined.insert(gradient.0.as_str());
     }
     for gradient in image.defs.radial_gradients.keys() {
-        record_id(gradient.0.clone(), &mut seen, &mut duplicates);
-        defined.insert(gradient.0.clone());
+        record_id(gradient.0.as_str(), &mut seen, &mut duplicates);
+        defined.insert(gradient.0.as_str());
     }
     for clip in image.defs.clip_paths.keys() {
-        record_id(clip.0.clone(), &mut seen, &mut duplicates);
-        defined.insert(clip.0.clone());
+        record_id(clip.0.as_str(), &mut seen, &mut duplicates);
+        defined.insert(clip.0.as_str());
     }
     for mask in image.defs.masks.keys() {
-        record_id(mask.0.clone(), &mut seen, &mut duplicates);
-        defined.insert(mask.0.clone());
+        record_id(mask.0.as_str(), &mut seen, &mut duplicates);
+        defined.insert(mask.0.as_str());
     }
     for filter in image.defs.filters.keys() {
-        record_id(filter.0.clone(), &mut seen, &mut duplicates);
-        defined.insert(filter.0.clone());
+        record_id(filter.0.as_str(), &mut seen, &mut duplicates);
+        defined.insert(filter.0.as_str());
     }
     for pattern in image.defs.patterns.keys() {
-        record_id(pattern.0.clone(), &mut seen, &mut duplicates);
-        defined.insert(pattern.0.clone());
+        record_id(pattern.0.as_str(), &mut seen, &mut duplicates);
+        defined.insert(pattern.0.as_str());
     }
     for layer in &image.layers {
-        record_id(layer.id.0.clone(), &mut seen, &mut duplicates);
-        defined.insert(layer.id.0.clone());
+        record_id(layer.id.0.as_str(), &mut seen, &mut duplicates);
+        defined.insert(layer.id.0.as_str());
         for element in &layer.elements {
             collect_element_ids(element, &mut seen, &mut duplicates, &mut defined);
         }
@@ -194,10 +194,10 @@ fn validate_audio(audio: &CodeAudio, prefix: &str, report: &mut ValidationReport
     }
 }
 
-fn collect_image_ids(image: &CodeImage) -> HashSet<String> {
+fn collect_image_ids(image: &CodeImage) -> HashSet<&str> {
     let mut ids = HashSet::new();
     for layer in &image.layers {
-        ids.insert(layer.id.0.clone());
+        ids.insert(layer.id.0.as_str());
         for element in &layer.elements {
             collect_element_ids_simple(element, &mut ids);
         }
@@ -205,8 +205,8 @@ fn collect_image_ids(image: &CodeImage) -> HashSet<String> {
     ids
 }
 
-fn collect_element_ids_simple(element: &Element, ids: &mut HashSet<String>) {
-    ids.insert(element_id(element).to_string());
+fn collect_element_ids_simple<'a>(element: &'a Element, ids: &mut HashSet<&'a str>) {
+    ids.insert(element_id(element).0.as_str());
     if let Element::Group { children, .. } = element {
         for child in children {
             collect_element_ids_simple(child, ids);
@@ -214,15 +214,15 @@ fn collect_element_ids_simple(element: &Element, ids: &mut HashSet<String>) {
     }
 }
 
-fn collect_element_ids(
-    element: &Element,
-    seen: &mut HashSet<String>,
-    duplicates: &mut Vec<String>,
-    defined: &mut HashSet<String>,
+fn collect_element_ids<'a>(
+    element: &'a Element,
+    seen: &mut HashSet<&'a str>,
+    duplicates: &mut Vec<&'a str>,
+    defined: &mut HashSet<&'a str>,
 ) {
-    let id = element_id(element);
-    record_id(id.to_string(), seen, duplicates);
-    defined.insert(id.to_string());
+    let id = element_id(element).0.as_str();
+    record_id(id, seen, duplicates);
+    defined.insert(id);
 
     if let Element::Group { children, .. } = element {
         for child in children {
@@ -231,8 +231,8 @@ fn collect_element_ids(
     }
 }
 
-fn record_id(id: String, seen: &mut HashSet<String>, duplicates: &mut Vec<String>) {
-    if !seen.insert(id.clone()) {
+fn record_id<'a>(id: &'a str, seen: &mut HashSet<&'a str>, duplicates: &mut Vec<&'a str>) {
+    if !seen.insert(id) {
         duplicates.push(id);
     }
 }
@@ -242,7 +242,7 @@ fn validate_element_references(
     linear: &std::collections::HashMap<crate::types::ElementId, crate::types::LinearGradient>,
     radial: &std::collections::HashMap<crate::types::ElementId, crate::types::RadialGradient>,
     patterns: &std::collections::HashMap<crate::types::ElementId, crate::types::Pattern>,
-    defined: &HashSet<String>,
+    defined: &HashSet<&str>,
     prefix: &str,
     report: &mut ValidationReport,
 ) {
@@ -259,7 +259,7 @@ fn validate_element_references(
     match element {
         Element::Use { id, href, .. } | Element::TextPath { id, href, .. } => {
             if let Some(target) = reference_id(href) {
-                if !defined.contains(&target) {
+                if !defined.contains(target) {
                     report.error(format!(
                         "{prefix}: element '{}' references unknown id '{}'",
                         id, target
@@ -283,7 +283,7 @@ fn validate_style_references(
     linear: &std::collections::HashMap<crate::types::ElementId, crate::types::LinearGradient>,
     radial: &std::collections::HashMap<crate::types::ElementId, crate::types::RadialGradient>,
     patterns: &std::collections::HashMap<crate::types::ElementId, crate::types::Pattern>,
-    defined: &HashSet<String>,
+    defined: &HashSet<&str>,
     prefix: &str,
     report: &mut ValidationReport,
 ) {
@@ -313,14 +313,14 @@ fn validate_style_references(
     .flatten()
     {
         if let Some(id) = reference_id(value) {
-            if !defined.contains(&id) {
+            if !defined.contains(id) {
                 report.error(format!("{prefix}: unresolved reference '#{id}'"));
             }
         }
     }
 }
 
-fn reference_id(value: &str) -> Option<String> {
+fn reference_id(value: &str) -> Option<&str> {
     let value = value.trim();
     let inner = value
         .strip_prefix("url(#")
@@ -329,11 +329,11 @@ fn reference_id(value: &str) -> Option<String> {
     if inner.is_empty() {
         None
     } else {
-        Some(inner.to_string())
+        Some(inner)
     }
 }
 
-fn element_id(element: &Element) -> &crate::types::ElementId {
+pub(crate) fn element_id(element: &Element) -> &crate::types::ElementId {
     match element {
         Element::Path { id, .. }
         | Element::Rect { id, .. }

@@ -14,17 +14,13 @@ pub(crate) fn parse_cosine_window(node: Node) -> Result<Option<CosineWindow>> {
         .unwrap_or(0.0);
     let bins_str = node.attribute("bins").unwrap_or("");
     let bins = bins_str
-        .split(' ')
+        .split_whitespace()
         .filter_map(|b| {
-            let parts: Vec<&str> = b.split(':').collect();
-            if parts.len() == 2 {
-                Some(CosineBin {
-                    index: parts[0].parse().ok()?,
-                    coefficient: parts[1].parse().ok()?,
-                })
-            } else {
-                None
-            }
+            let (idx, coeff) = b.split_once(':')?;
+            Some(CosineBin {
+                index: idx.parse().ok()?,
+                coefficient: coeff.parse().ok()?,
+            })
         })
         .collect();
     Ok(Some(CosineWindow {
@@ -42,17 +38,13 @@ pub(crate) fn parse_band_window(node: Node) -> Result<Option<BandWindow>> {
         .unwrap_or(0.0);
     let envelope_str = node.attribute("envelope").unwrap_or("");
     let envelope = envelope_str
-        .split(' ')
+        .split_whitespace()
         .filter_map(|b| {
-            let parts: Vec<&str> = b.split(':').collect();
-            if parts.len() == 2 {
-                Some(BandBin {
-                    index: parts[0].parse().ok()?,
-                    energy: parts[1].parse().ok()?,
-                })
-            } else {
-                None
-            }
+            let (idx, energy) = b.split_once(':')?;
+            Some(BandBin {
+                index: idx.parse().ok()?,
+                energy: energy.parse().ok()?,
+            })
         })
         .collect();
     Ok(Some(BandWindow {

@@ -9,6 +9,9 @@ use std::panic::AssertUnwindSafe;
 use flo_curves::bezier::path::{path_add, path_intersect, path_sub, SimpleBezierPath};
 use flo_curves::geo::Coord2;
 use geo::algorithm::simplify::Simplify;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::types::{PathCommand, PathData};
 
@@ -19,7 +22,9 @@ const BOOLEAN_ACCURACY: f64 = 0.01;
 const SIMPLIFY_SAMPLES: usize = 12;
 
 /// Which boolean operation to run between two paths.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
 pub enum BooleanOpKind {
     Union,
     Difference,
@@ -113,6 +118,9 @@ pub fn boolean_op(
 /// Douglas-Peucker (`geo::Simplify`) and refitting cubic Béziers with
 /// `flo_curves::fit_curve_loop`. Subpaths that cannot be refit are kept as-is.
 pub fn simplify_path(data: &PathData, tolerance: f32) -> PathData {
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        return data.clone();
+    }
     let Ok(subpaths) = path_to_flo(data) else {
         return data.clone();
     };
@@ -128,17 +136,14 @@ pub fn simplify_path(data: &PathData, tolerance: f32) -> PathData {
             .map(|(x, y)| geo::Coord { x: *x, y: *y })
             .collect();
         let simplified = line_string.simplify(tolerance as f64);
-        let simplified_points: Vec<(f64, f64)> = simplified
+        let simplified_coords: Vec<Coord2> = simplified
             .points()
-            .map(|point| (point.x(), point.y()))
+            .map(|point| Coord2(point.x(), point.y()))
             .collect();
 
         // Refit a closed loop of cubic curves through the reduced points.
         let fitted = flo_curves::bezier::fit_curve_loop::<flo_curves::bezier::Curve<Coord2>>(
-            &simplified_points
-                .iter()
-                .map(|(x, y)| Coord2(*x, *y))
-                .collect::<Vec<_>>(),
+            &simplified_coords,
             tolerance as f64,
         );
 
@@ -147,10 +152,14 @@ pub fn simplify_path(data: &PathData, tolerance: f32) -> PathData {
             append_original_subpath(&mut commands, *start, segments);
             continue;
         };
+        let Some(first) = curves.first() else {
+            append_original_subpath(&mut commands, *start, segments);
+            continue;
+        };
 
         commands.push(PathCommand::Move {
-            x: start.0 as f32,
-            y: start.1 as f32,
+            x: first.start_point.0 as f32,
+            y: first.start_point.1 as f32,
             relative: false,
         });
         for curve in &curves {
@@ -230,10 +239,20 @@ fn bezier_point(p0: Coord2, p1: Coord2, p2: Coord2, p3: Coord2, t: f64) -> (f64,
 }
 
 /// Incremental builder that turns path commands into closed flo subpaths.
-#[derive(Default)]
 struct FloConverter {
     subpaths: Vec<SimpleBezierPath>,
     current: Option<CurrentSubpath>,
+    last_point: Coord2,
+}
+
+impl Default for FloConverter {
+    fn default() -> Self {
+        Self {
+            subpaths: Vec::new(),
+            current: None,
+            last_point: Coord2(0.0, 0.0),
+        }
+    }
 }
 
 /// State for the subpath being built.
@@ -241,7 +260,8 @@ struct CurrentSubpath {
     start: Coord2,
     segments: Vec<(Coord2, Coord2, Coord2)>,
     point: Coord2,
-    last_c2: Coord2,
+    last_cubic_c2: Option<Coord2>,
+    last_quad_c1: Option<Coord2>,
 }
 
 impl FloConverter {
@@ -255,30 +275,49 @@ impl FloConverter {
 
     fn push(&mut self, command: &PathCommand) -> Result<(), GeometryError> {
         match command {
-            PathCommand::Move { x, y, .. } => {
+            PathCommand::Move { x, y, relative } => {
                 self.close_current();
-                let point = Coord2(*x as f64, *y as f64);
+                let point = if *relative {
+                    Coord2(self.last_point.0 + *x as f64, self.last_point.1 + *y as f64)
+                } else {
+                    Coord2(*x as f64, *y as f64)
+                };
+                self.last_point = point;
                 self.current = Some(CurrentSubpath {
                     start: point,
                     segments: Vec::new(),
                     point,
-                    last_c2: point,
+                    last_cubic_c2: None,
+                    last_quad_c1: None,
                 });
             }
             PathCommand::Close => self.close_current(),
-            PathCommand::Line { x, y, .. } => {
-                let end = Coord2(*x as f64, *y as f64);
-                self.push_segment(end);
-            }
-            PathCommand::Horizontal { x, .. } => {
+            PathCommand::Line { x, y, relative } => {
                 let point = self.current_point()?;
-                let end = Coord2(*x as f64, point.1);
-                self.push_segment(end);
+                let end = if *relative {
+                    Coord2(point.0 + *x as f64, point.1 + *y as f64)
+                } else {
+                    Coord2(*x as f64, *y as f64)
+                };
+                self.push_linear_segment(point, end);
             }
-            PathCommand::Vertical { y, .. } => {
+            PathCommand::Horizontal { x, relative } => {
                 let point = self.current_point()?;
-                let end = Coord2(point.0, *y as f64);
-                self.push_segment(end);
+                let end_x = if *relative {
+                    point.0 + *x as f64
+                } else {
+                    *x as f64
+                };
+                self.push_linear_segment(point, Coord2(end_x, point.1));
+            }
+            PathCommand::Vertical { y, relative } => {
+                let point = self.current_point()?;
+                let end_y = if *relative {
+                    point.1 + *y as f64
+                } else {
+                    *y as f64
+                };
+                self.push_linear_segment(point, Coord2(point.0, end_y));
             }
             PathCommand::Curve {
                 x1,
@@ -287,34 +326,80 @@ impl FloConverter {
                 y2,
                 x,
                 y,
-                ..
+                relative,
             } => {
-                let end = Coord2(*x as f64, *y as f64);
-                self.push_raw_segment(
-                    Coord2(*x1 as f64, *y1 as f64),
-                    Coord2(*x2 as f64, *y2 as f64),
-                    end,
-                );
+                let point = self.current_point()?;
+                let (c1, c2, end) = if *relative {
+                    (
+                        Coord2(point.0 + *x1 as f64, point.1 + *y1 as f64),
+                        Coord2(point.0 + *x2 as f64, point.1 + *y2 as f64),
+                        Coord2(point.0 + *x as f64, point.1 + *y as f64),
+                    )
+                } else {
+                    (
+                        Coord2(*x1 as f64, *y1 as f64),
+                        Coord2(*x2 as f64, *y2 as f64),
+                        Coord2(*x as f64, *y as f64),
+                    )
+                };
+                self.push_raw_segment(c1, c2, end, Some(c2), None);
             }
-            PathCommand::SmoothCurve { x2, y2, x, y, .. } => {
+            PathCommand::SmoothCurve {
+                x2,
+                y2,
+                x,
+                y,
+                relative,
+            } => {
                 let current = self.current_state()?;
-                let reflected = reflect(current.last_c2, current.point);
-                let end = Coord2(*x as f64, *y as f64);
-                self.push_raw_segment(reflected, Coord2(*x2 as f64, *y2 as f64), end);
+                let point = current.point;
+                let reflected = current
+                    .last_cubic_c2
+                    .map(|c2| reflect(c2, point))
+                    .unwrap_or(point);
+                let (c2, end) = if *relative {
+                    (
+                        Coord2(point.0 + *x2 as f64, point.1 + *y2 as f64),
+                        Coord2(point.0 + *x as f64, point.1 + *y as f64),
+                    )
+                } else {
+                    (Coord2(*x2 as f64, *y2 as f64), Coord2(*x as f64, *y as f64))
+                };
+                self.push_raw_segment(reflected, c2, end, Some(c2), None);
             }
-            PathCommand::Quadratic { x1, y1, x, y, .. } => {
-                let current = self.current_point()?;
-                let control = Coord2(*x1 as f64, *y1 as f64);
-                let end = Coord2(*x as f64, *y as f64);
-                let (c1, c2) = quadratic_to_cubic(current, control, end);
-                self.push_raw_segment(c1, c2, end);
+            PathCommand::Quadratic {
+                x1,
+                y1,
+                x,
+                y,
+                relative,
+            } => {
+                let point = self.current_point()?;
+                let (control, end) = if *relative {
+                    (
+                        Coord2(point.0 + *x1 as f64, point.1 + *y1 as f64),
+                        Coord2(point.0 + *x as f64, point.1 + *y as f64),
+                    )
+                } else {
+                    (Coord2(*x1 as f64, *y1 as f64), Coord2(*x as f64, *y as f64))
+                };
+                let (c1, c2) = quadratic_to_cubic(point, control, end);
+                self.push_raw_segment(c1, c2, end, None, Some(control));
             }
-            PathCommand::SmoothQuadratic { x, y, .. } => {
+            PathCommand::SmoothQuadratic { x, y, relative } => {
                 let current = self.current_state()?;
-                let control = reflect(current.last_c2, current.point);
-                let end = Coord2(*x as f64, *y as f64);
-                let (c1, c2) = quadratic_to_cubic(current.point, control, end);
-                self.push_raw_segment(c1, c2, end);
+                let point = current.point;
+                let control = current
+                    .last_quad_c1
+                    .map(|q1| reflect(q1, point))
+                    .unwrap_or(point);
+                let end = if *relative {
+                    Coord2(point.0 + *x as f64, point.1 + *y as f64)
+                } else {
+                    Coord2(*x as f64, *y as f64)
+                };
+                let (c1, c2) = quadratic_to_cubic(point, control, end);
+                self.push_raw_segment(c1, c2, end, None, Some(control));
             }
             PathCommand::Arc {
                 rx,
@@ -324,12 +409,16 @@ impl FloConverter {
                 sweep,
                 x,
                 y,
-                ..
+                relative,
             } => {
-                let current = self.current_point()?;
-                let end = Coord2(*x as f64, *y as f64);
+                let point = self.current_point()?;
+                let end = if *relative {
+                    Coord2(point.0 + *x as f64, point.1 + *y as f64)
+                } else {
+                    Coord2(*x as f64, *y as f64)
+                };
                 let segments = arc_to_cubics(
-                    current,
+                    point,
                     *rx as f64,
                     *ry as f64,
                     *x_axis_rotation as f64,
@@ -337,32 +426,33 @@ impl FloConverter {
                     *sweep,
                     end,
                 )?;
-                for (c1, c2, point) in segments {
-                    self.push_raw_segment(c1, c2, point);
+                for (c1, c2, seg_end) in segments {
+                    self.push_raw_segment(c1, c2, seg_end, None, None);
                 }
             }
         }
         Ok(())
     }
 
-    fn push_segment(&mut self, end: Coord2) {
-        let point = self.current_point().expect("current subpath exists");
-        let c1 = Coord2(
-            point.0 + (end.0 - point.0) / 3.0,
-            point.1 + (end.1 - point.1) / 3.0,
-        );
-        let c2 = Coord2(
-            point.0 + 2.0 * (end.0 - point.0) / 3.0,
-            point.1 + 2.0 * (end.1 - point.1) / 3.0,
-        );
-        self.push_raw_segment(c1, c2, end);
+    fn push_linear_segment(&mut self, point: Coord2, end: Coord2) {
+        let (c1, c2, end) = linear_segment(point, end);
+        self.push_raw_segment(c1, c2, end, None, None);
     }
 
-    fn push_raw_segment(&mut self, c1: Coord2, c2: Coord2, end: Coord2) {
+    fn push_raw_segment(
+        &mut self,
+        c1: Coord2,
+        c2: Coord2,
+        end: Coord2,
+        last_cubic_c2: Option<Coord2>,
+        last_quad_c1: Option<Coord2>,
+    ) {
         let current = self.current.as_mut().expect("current subpath exists");
         current.segments.push((c1, c2, end));
         current.point = end;
-        current.last_c2 = c2;
+        current.last_cubic_c2 = last_cubic_c2;
+        current.last_quad_c1 = last_quad_c1;
+        self.last_point = end;
     }
 
     fn current_point(&self) -> Result<Coord2, GeometryError> {
@@ -381,6 +471,7 @@ impl FloConverter {
     /// Closes the current subpath, adding a straight segment when needed.
     fn close_current(&mut self) {
         if let Some(current) = self.current.take() {
+            self.last_point = current.start;
             if current.segments.is_empty() {
                 return;
             }
@@ -389,17 +480,7 @@ impl FloConverter {
                 || (current.point.1 - current.start.1).abs() > f64::EPSILON
             {
                 // Close with a straight line back to the start.
-                let point = current.point;
-                let end = current.start;
-                let c1 = Coord2(
-                    point.0 + (end.0 - point.0) / 3.0,
-                    point.1 + (end.1 - point.1) / 3.0,
-                );
-                let c2 = Coord2(
-                    point.0 + 2.0 * (end.0 - point.0) / 3.0,
-                    point.1 + 2.0 * (end.1 - point.1) / 3.0,
-                );
-                subpath.1.push((c1, c2, end));
+                subpath.1.push(linear_segment(current.point, current.start));
             }
             self.subpaths.push(subpath);
         }
@@ -655,5 +736,45 @@ mod tests {
             simplified_segments < dense_segments,
             "simplify should reduce segments: {simplified_segments} vs {dense_segments}"
         );
+    }
+
+    #[test]
+    fn converts_relative_commands_and_handles_missing_move_without_panic() {
+        let rel = parse_path_data("M 10 10 l 20 0 l 0 20 l -20 0 Z").expect("path should parse");
+        let flo = path_to_flo(&rel).expect("relative path should convert");
+        assert_eq!(flo.len(), 1);
+        let (start, segs) = &flo[0];
+        assert!((start.0 - 10.0).abs() < 1e-6 && (start.1 - 10.0).abs() < 1e-6);
+        assert!((segs[0].2 .0 - 30.0).abs() < 1e-6 && (segs[0].2 .1 - 10.0).abs() < 1e-6);
+        assert!((segs[1].2 .0 - 30.0).abs() < 1e-6 && (segs[1].2 .1 - 30.0).abs() < 1e-6);
+
+        let no_move = PathData {
+            commands: vec![PathCommand::Line {
+                x: 10.0,
+                y: 10.0,
+                relative: false,
+            }],
+            raw: None,
+        };
+        assert!(matches!(
+            path_to_flo(&no_move),
+            Err(GeometryError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn smooth_curve_after_line_uses_current_point() {
+        let path = parse_path_data("M 0 0 L 30 0 S 50 20 60 0").expect("path should parse");
+        let flo = path_to_flo(&path).expect("path should convert");
+        let c1 = flo[0].1[1].0;
+        assert!((c1.0 - 30.0).abs() < 1e-6 && (c1.1 - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn simplify_path_ignores_non_positive_or_nan_tolerance() {
+        let path = parse_path_data("M 0 0 L 10 0 L 10 10 L 0 10 Z").expect("path should parse");
+        assert_eq!(simplify_path(&path, 0.0), path);
+        assert_eq!(simplify_path(&path, -1.0), path);
+        assert_eq!(simplify_path(&path, f32::NAN), path);
     }
 }

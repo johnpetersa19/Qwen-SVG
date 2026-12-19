@@ -17,12 +17,11 @@ class CodeAudioDecoder {
         this.windowMs = parseFloat(svgElement.getAttribute('data-qwen-window-ms') || '64');
         this.hopMs = parseFloat(svgElement.getAttribute('data-qwen-hop-ms') || '32');
 
-        this.windowSize = Math.max(1, Math.round(this.sampleRate * this.windowMs / 1000));
+        this.windowSize = Math.max(2, Math.round(this.sampleRate * this.windowMs / 1000));
         this.hopSize = Math.max(1, Math.round(this.sampleRate * this.hopMs / 1000));
 
         this.audioContext = null;
-        this.hannWindow = this.createHannWindow();
-        this.frameWeightEpsilon = 1e-6;
+        this.sineWindow = this.createSineWindow();
 
         this.cosines = [];
         this.bands = [];
@@ -31,19 +30,21 @@ class CodeAudioDecoder {
     }
 
     parseSvg() {
-        // Parse cosine windows
+        // Parse cosine windows, inheriting base gainDb from enclosing <g gainDb="..."> blocks.
         const cosineElements = this.svg.querySelectorAll('cosine');
         cosineElements.forEach(el => {
             const at = this.parseTime(el.getAttribute('at'));
+            const group = el.closest ? el.closest('g[gainDb]') : null;
+            const baseGainDb = group ? parseFloat(group.getAttribute('gainDb') || '0') : 0;
             const gainOffsetDb = parseFloat(el.getAttribute('gainOffsetDb') || '0');
             const binsStr = el.getAttribute('bins') || '';
 
-            const bins = binsStr.split(' ').filter(s => s).map(pair => {
+            const bins = binsStr.trim().split(/\s+/).filter(Boolean).map(pair => {
                 const [index, coeff] = pair.split(':');
-                return { index: parseInt(index), coefficient: parseInt(coeff) };
-            });
+                return { index: parseInt(index, 10), coefficient: parseInt(coeff, 10) };
+            }).filter(b => Number.isFinite(b.index) && Number.isFinite(b.coefficient));
 
-            this.cosines.push({ at, gainOffsetDb, bins });
+            this.cosines.push({ at, gainDb: baseGainDb + gainOffsetDb, bins });
         });
 
         // Parse band windows
@@ -53,10 +54,10 @@ class CodeAudioDecoder {
             const gainDb = parseFloat(el.getAttribute('gainDb') || '0');
             const envelopeStr = el.getAttribute('envelope') || '';
 
-            const envelope = envelopeStr.split(' ').filter(s => s).map(pair => {
+            const envelope = envelopeStr.trim().split(/\s+/).filter(Boolean).map(pair => {
                 const [index, energy] = pair.split(':');
-                return { index: parseInt(index), energy: parseFloat(energy) };
-            });
+                return { index: parseInt(index, 10), energy: parseFloat(energy) };
+            }).filter(b => Number.isFinite(b.index) && Number.isFinite(b.energy));
 
             this.bands.push({ at, gainDb, envelope });
         });
@@ -88,110 +89,106 @@ class CodeAudioDecoder {
         return this.audioContext;
     }
 
-    createHannWindow() {
+    createSineWindow() {
+        // MDCT sine window from Qwen-SVG tech report Eq. (2): w[r] = sin(pi * (r + 0.5) / (2N)).
         const window = new Float32Array(this.windowSize);
-        if (this.windowSize <= 1) {
-            window[0] = 1;
-            return window;
-        }
-        for (let i = 0; i < this.windowSize; i++) {
-            window[i] = 0.5 * (1 - Math.cos(2 * Math.PI * i / (this.windowSize - 1)));
+        const twoN = this.windowSize;
+        for (let r = 0; r < this.windowSize; r++) {
+            window[r] = Math.sin(Math.PI * (r + 0.5) / twoN);
         }
         return window;
     }
 
-    overlapAdd(data, weights, startSample, frame) {
-        for (let i = 0; i < frame.length; i++) {
-            const idx = startSample + i;
+    overlapAdd(data, startSample, frame) {
+        for (let r = 0; r < frame.length; r++) {
+            const idx = startSample + r;
             if (idx < 0 || idx >= data.length) continue;
-            const weight = this.hannWindow[i];
-            data[idx] += frame[i] * weight;
-            weights[idx] += weight;
+            data[idx] += frame[r];
         }
     }
 
     async decode() {
         const audioContext = this.getAudioContext();
 
-        // Calculate total duration
+        // Calculate total duration (add one hop for MDCT leading-hop trim).
         let maxTime = 0;
         const frameDuration = this.windowMs / 1000;
         this.cosines.forEach(c => { maxTime = Math.max(maxTime, c.at + frameDuration); });
         this.bands.forEach(b => { maxTime = Math.max(maxTime, b.at + frameDuration); });
 
-        const totalSamples = Math.max(1, Math.ceil(maxTime * this.sampleRate));
-        const tonalData = new Float32Array(totalSamples);
-        const tonalWeights = new Float32Array(totalSamples);
-        const noiseData = new Float32Array(totalSamples);
-        const noiseWeights = new Float32Array(totalSamples);
+        const rawSamples = Math.max(this.hopSize + 1, Math.ceil(maxTime * this.sampleRate));
+        const output = new Float32Array(rawSamples);
 
-        // Synthesize each window
+        // Synthesize each C-DCT (MDCT) cosine frame (Eq. 1-3).
         for (const cosine of this.cosines) {
-            this.synthesizeWindow(tonalData, tonalWeights, cosine);
+            this.synthesizeWindow(output, cosine);
         }
 
-        // Add noise bands
+        // Add background noise bands.
         for (const band of this.bands) {
-            this.addNoiseBand(noiseData, noiseWeights, band);
+            this.addNoiseBand(output, band);
         }
 
-        const audioBuffer = audioContext.createBuffer(1, totalSamples, this.sampleRate);
+        // Discard one leading hop per Eq. (2) and apply peak limiting.
+        const trimmedLength = Math.max(1, rawSamples - this.hopSize);
+        let peak = 0;
+        for (let i = 0; i < trimmedLength; i++) {
+            const abs = Math.abs(output[i + this.hopSize]);
+            if (abs > peak) peak = abs;
+        }
+        const scale = peak > 1.0 ? 1.0 / peak : 1.0;
+
+        const audioBuffer = audioContext.createBuffer(1, trimmedLength, this.sampleRate);
         const channelData = audioBuffer.getChannelData(0);
-        for (let i = 0; i < totalSamples; i++) {
-            let sample = 0;
-            // Normalize by max(1, weight) to preserve Hann window fade-in/out at edges
-            // where only one window contributes (weight < 1).
-            const tonalWeight = Math.max(1, tonalWeights[i]);
-            const noiseWeight = Math.max(1, noiseWeights[i]);
-            if (tonalWeights[i] > this.frameWeightEpsilon) {
-                sample += tonalData[i] / tonalWeight;
-            }
-            if (noiseWeights[i] > this.frameWeightEpsilon) {
-                sample += noiseData[i] / noiseWeight;
-            }
-            channelData[i] = Math.max(-1, Math.min(1, sample));
+        for (let i = 0; i < trimmedLength; i++) {
+            channelData[i] = output[i + this.hopSize] * scale;
         }
 
         return audioBuffer;
     }
 
-    synthesizeWindow(data, weights, cosine) {
+    synthesizeWindow(data, cosine) {
         const startSample = Math.round(cosine.at * this.sampleRate);
         const frame = new Float32Array(this.windowSize);
-        const gain = Math.pow(10, cosine.gainOffsetDb / 20);
+        const n = this.hopSize;
+        const gain = Math.pow(10, cosine.gainDb / 20);
+        const phaseOffset = n / 2;
 
         for (const bin of cosine.bins) {
-            const freq = bin.index * this.sampleRate / this.windowSize;
-            const coeff = bin.coefficient / 32768.0; // Dequantize (assuming 16-bit quantization)
+            // Qwen-SVG q9 dequantization (Eq. 3): sgn(q) * 10^(g_m/20) * (|q|/9)^2.
+            const q = bin.coefficient;
+            const norm = Math.abs(q) / 9.0;
+            const weight = Math.sign(q) * gain * norm * norm;
+            const kFactor = bin.index + 0.5;
 
-            for (let i = 0; i < this.windowSize; i++) {
-                const t = (startSample + i) / this.sampleRate;
-                frame[i] += coeff * gain * Math.cos(2 * Math.PI * freq * t);
+            for (let r = 0; r < this.windowSize; r++) {
+                frame[r] += this.sineWindow[r] * weight *
+                    Math.cos((Math.PI / n) * (r + 0.5 + phaseOffset) * kFactor);
             }
         }
 
-        this.overlapAdd(data, weights, startSample, frame);
+        this.overlapAdd(data, startSample, frame);
     }
 
-    addNoiseBand(data, weights, band) {
+    addNoiseBand(data, band) {
         const startSample = Math.round(band.at * this.sampleRate);
         const frame = new Float32Array(this.windowSize);
         const gain = Math.pow(10, band.gainDb / 20);
 
-        // A fixed random phase per bin keeps each component coherent across the window.
         const phases = band.envelope.map(() => Math.random() * 2 * Math.PI);
 
         band.envelope.forEach((bin, index) => {
-            const freq = bin.index * this.sampleRate / this.windowSize;
+            const freq = (bin.index + 0.5) * this.sampleRate / this.windowSize;
             const phase = phases[index];
 
-            for (let i = 0; i < this.windowSize; i++) {
-                const t = (startSample + i) / this.sampleRate;
-                frame[i] += bin.energy * gain * Math.sin(2 * Math.PI * freq * t + phase);
+            for (let r = 0; r < this.windowSize; r++) {
+                const t = (startSample + r) / this.sampleRate;
+                frame[r] += this.sineWindow[r] * bin.energy * gain *
+                    Math.sin(2 * Math.PI * freq * t + phase);
             }
         });
 
-        this.overlapAdd(data, weights, startSample, frame);
+        this.overlapAdd(data, startSample, frame);
     }
 
     // Play the decoded audio

@@ -1,3 +1,6 @@
 /target/
 /.opencode/
 org.gnome.Example.json~
+docs/
+ROTEIRO_CLI_TOOL_RUST.md
+GEMINI.md

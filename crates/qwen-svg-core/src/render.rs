@@ -28,11 +28,16 @@ impl Default for RenderOptions {
     }
 }
 
+/// Maximum dimension (in pixels) allowed for raster output to prevent OOM.
+const MAX_RENDER_DIM: u32 = 16_384;
+
 /// Rendering failures, from parsing to PNG encoding.
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
     #[error("SVG parse error: {0}")]
     Parse(#[from] resvg::usvg::Error),
+    #[error("invalid render dimensions: {0}")]
+    InvalidDimensions(String),
     #[error("failed to create a {width}x{height} pixel buffer")]
     Pixmap { width: u32, height: u32 },
     #[error("PNG encoding failed: {0}")]
@@ -59,16 +64,49 @@ pub fn render_svg_png(svg: &str, options: &RenderOptions) -> Result<Vec<u8>, Ren
     )?;
 
     let canvas = tree.size().to_int_size();
+    if canvas.width() == 0 || canvas.height() == 0 {
+        return Err(RenderError::InvalidDimensions(
+            "SVG canvas width and height must be greater than zero".to_string(),
+        ));
+    }
+
     let scale = if let Some(width) = options.width {
+        if width == 0 {
+            return Err(RenderError::InvalidDimensions(
+                "target width must be greater than zero".to_string(),
+            ));
+        }
         width as f32 / canvas.width() as f32
     } else if let Some(height) = options.height {
+        if height == 0 {
+            return Err(RenderError::InvalidDimensions(
+                "target height must be greater than zero".to_string(),
+            ));
+        }
         height as f32 / canvas.height() as f32
     } else {
         options.scale
     };
 
-    let out_width = ((canvas.width() as f32) * scale).round().max(1.0) as u32;
-    let out_height = ((canvas.height() as f32) * scale).round().max(1.0) as u32;
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(RenderError::InvalidDimensions(format!(
+            "scale must be finite and greater than zero (got {scale})"
+        )));
+    }
+
+    let out_f_w = (canvas.width() as f32 * scale).round();
+    let out_f_h = (canvas.height() as f32 * scale).round();
+    if !out_f_w.is_finite()
+        || !out_f_h.is_finite()
+        || out_f_w > MAX_RENDER_DIM as f32
+        || out_f_h > MAX_RENDER_DIM as f32
+    {
+        return Err(RenderError::InvalidDimensions(format!(
+            "output size exceeds maximum {MAX_RENDER_DIM}px per side"
+        )));
+    }
+    let out_width = out_f_w.max(1.0) as u32;
+    let out_height = out_f_h.max(1.0) as u32;
 
     let mut pixmap =
         resvg::tiny_skia::Pixmap::new(out_width, out_height).ok_or(RenderError::Pixmap {
@@ -176,6 +214,46 @@ mod tests {
         let error = render_svg_png("<html />", &RenderOptions::default())
             .expect_err("non-SVG input should fail");
         assert!(matches!(error, RenderError::Parse(_)));
+    }
+
+    #[test]
+    fn rejects_invalid_scale_and_excessive_dimensions() {
+        let document = create_document(&CreateDocumentOptions {
+            kind: DocumentKind::Image,
+            width: 100,
+            height: 100,
+            ..CreateDocumentOptions::default()
+        });
+        assert!(matches!(
+            render_png(
+                &document,
+                &RenderOptions {
+                    scale: -1.0,
+                    ..RenderOptions::default()
+                }
+            ),
+            Err(RenderError::InvalidDimensions(_))
+        ));
+        assert!(matches!(
+            render_png(
+                &document,
+                &RenderOptions {
+                    scale: f32::NAN,
+                    ..RenderOptions::default()
+                }
+            ),
+            Err(RenderError::InvalidDimensions(_))
+        ));
+        assert!(matches!(
+            render_png(
+                &document,
+                &RenderOptions {
+                    width: Some(MAX_RENDER_DIM + 1),
+                    ..RenderOptions::default()
+                }
+            ),
+            Err(RenderError::InvalidDimensions(_))
+        ));
     }
 
     /// PNG layout: 8-byte signature, then IHDR with big-endian width/height.

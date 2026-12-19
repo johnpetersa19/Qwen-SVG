@@ -93,7 +93,7 @@ async fn initialize(server: &mut Server) {
 fn result_content(response: &Value) -> Value {
     let result = response
         .get("result")
-        .expect("tools/call should return a result");
+        .unwrap_or_else(|| panic!("tools/call should return a result, got: {response}"));
     let content = result
         .get("content")
         .and_then(|content| content.as_array())

@@ -311,24 +311,29 @@ pub fn parse_path_data(s: &str) -> Result<PathData> {
 }
 
 pub fn path_data_to_string(data: &PathData) -> String {
-    let mut s = String::new();
-    for cmd in &data.commands {
+    use std::fmt::Write;
+
+    let mut s = String::with_capacity(data.commands.len() * 16);
+    for (index, cmd) in data.commands.iter().enumerate() {
+        if index > 0 {
+            s.push(' ');
+        }
         match cmd {
             PathCommand::Move { x, y, relative } => {
                 let c = if *relative { 'm' } else { 'M' };
-                s.push_str(&format!("{} {} {}", c, x, y));
+                let _ = write!(s, "{c} {x} {y}");
             }
             PathCommand::Line { x, y, relative } => {
                 let c = if *relative { 'l' } else { 'L' };
-                s.push_str(&format!("{} {} {}", c, x, y));
+                let _ = write!(s, "{c} {x} {y}");
             }
             PathCommand::Horizontal { x, relative } => {
                 let c = if *relative { 'h' } else { 'H' };
-                s.push_str(&format!("{} {}", c, x));
+                let _ = write!(s, "{c} {x}");
             }
             PathCommand::Vertical { y, relative } => {
                 let c = if *relative { 'v' } else { 'V' };
-                s.push_str(&format!("{} {}", c, y));
+                let _ = write!(s, "{c} {y}");
             }
             PathCommand::Curve {
                 x1,
@@ -340,7 +345,7 @@ pub fn path_data_to_string(data: &PathData) -> String {
                 relative,
             } => {
                 let c = if *relative { 'c' } else { 'C' };
-                s.push_str(&format!("{} {} {} {} {} {} {}", c, x1, y1, x2, y2, x, y));
+                let _ = write!(s, "{c} {x1} {y1} {x2} {y2} {x} {y}");
             }
             PathCommand::SmoothCurve {
                 x2,
@@ -350,7 +355,7 @@ pub fn path_data_to_string(data: &PathData) -> String {
                 relative,
             } => {
                 let c = if *relative { 's' } else { 'S' };
-                s.push_str(&format!("{} {} {} {} {}", c, x2, y2, x, y));
+                let _ = write!(s, "{c} {x2} {y2} {x} {y}");
             }
             PathCommand::Quadratic {
                 x1,
@@ -360,11 +365,11 @@ pub fn path_data_to_string(data: &PathData) -> String {
                 relative,
             } => {
                 let c = if *relative { 'q' } else { 'Q' };
-                s.push_str(&format!("{} {} {} {} {}", c, x1, y1, x, y));
+                let _ = write!(s, "{c} {x1} {y1} {x} {y}");
             }
             PathCommand::SmoothQuadratic { x, y, relative } => {
                 let c = if *relative { 't' } else { 'T' };
-                s.push_str(&format!("{} {} {}", c, x, y));
+                let _ = write!(s, "{c} {x} {y}");
             }
             PathCommand::Arc {
                 rx,
@@ -377,21 +382,15 @@ pub fn path_data_to_string(data: &PathData) -> String {
                 relative,
             } => {
                 let c = if *relative { 'a' } else { 'A' };
-                s.push_str(&format!(
-                    "{} {} {} {} {} {} {} {}",
-                    c,
-                    rx,
-                    ry,
-                    x_axis_rotation,
+                let _ = write!(
+                    s,
+                    "{c} {rx} {ry} {x_axis_rotation} {} {} {x} {y}",
                     if *large_arc { 1 } else { 0 },
-                    if *sweep { 1 } else { 0 },
-                    x,
-                    y
-                ));
+                    if *sweep { 1 } else { 0 }
+                );
             }
             PathCommand::Close => s.push('Z'),
         }
-        s.push(' ');
     }
-    s.trim().to_string()
+    s
 }

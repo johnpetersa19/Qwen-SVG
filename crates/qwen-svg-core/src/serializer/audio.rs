@@ -50,12 +50,14 @@ pub(crate) fn write_code_audio<W: std::io::Write>(
         let mut cos_elem = BytesStart::new("cosine");
         cos_elem.push_attribute(("at", format!("{}s", cos.at_seconds).as_str()));
         cos_elem.push_attribute(("gainOffsetDb", cos.gain_offset_db.to_string().as_str()));
-        let bins_str = cos
-            .bins
-            .iter()
-            .map(|b| format!("{}:{}", b.index, b.coefficient))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let mut bins_str = String::new();
+        for (i, b) in cos.bins.iter().enumerate() {
+            if i > 0 {
+                bins_str.push(' ');
+            }
+            use std::fmt::Write;
+            let _ = write!(bins_str, "{}:{}", b.index, b.coefficient);
+        }
         cos_elem.push_attribute(("bins", bins_str.as_str()));
         writer.write_event(Event::Empty(cos_elem))?;
     }
@@ -64,12 +66,14 @@ pub(crate) fn write_code_audio<W: std::io::Write>(
         let mut band_elem = BytesStart::new("band");
         band_elem.push_attribute(("at", format!("{}s", band.at_seconds).as_str()));
         band_elem.push_attribute(("gainDb", band.gain_db.to_string().as_str()));
-        let env_str = band
-            .envelope
-            .iter()
-            .map(|b| format!("{}:{}", b.index, b.energy))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let mut env_str = String::new();
+        for (i, b) in band.envelope.iter().enumerate() {
+            if i > 0 {
+                env_str.push(' ');
+            }
+            use std::fmt::Write;
+            let _ = write!(env_str, "{}:{}", b.index, b.energy);
+        }
         band_elem.push_attribute(("envelope", env_str.as_str()));
         writer.write_event(Event::Empty(band_elem))?;
     }
