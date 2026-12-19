@@ -124,7 +124,13 @@ async fn full_stdio_session_with_sandbox() {
         .collect();
     assert_eq!(
         names,
-        vec!["create_svg", "validate_svg", "edit_svg", "render_svg"]
+        vec![
+            "create_svg",
+            "validate_svg",
+            "edit_svg",
+            "render_svg",
+            "extract_svg"
+        ]
     );
 
     // create_svg inside the sandbox.
@@ -196,6 +202,28 @@ async fn full_stdio_session_with_sandbox() {
     assert_eq!(rendered["height"], json!(240));
     let png = std::fs::read(directory.path().join("rendered.png")).expect("PNG should exist");
     assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]));
+
+    // extract_svg writes JSON component files inside the sandbox.
+    server
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "extract_svg",
+                "arguments": {
+                    "file": "created.svg",
+                    "outputDir": "extracted",
+                    "what": "all"
+                }
+            }
+        }))
+        .await;
+    let response = server.read_response(7).await;
+    let extracted = result_content(&response);
+    assert_eq!(extracted["success"], json!(true));
+    assert!(directory.path().join("extracted/paths.json").exists());
+    assert!(directory.path().join("extracted/layers.json").exists());
 
     // Path traversal is rejected by the sandbox.
     server

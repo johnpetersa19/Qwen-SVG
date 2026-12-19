@@ -15,7 +15,7 @@ mod style;
 mod text;
 mod transform;
 
-use self::audio::{parse_band_window, parse_cosine_window};
+use self::audio::{parse_band_window, parse_cosine_window, parse_optional_f32};
 use self::defs::parse_defs;
 use self::elements::{parse_css_keyframes, parse_element, parse_smil_animation};
 use self::lengths::{parse_length_with_reference, parse_view_box};
@@ -371,15 +371,31 @@ pub(crate) fn parse_code_audio(root: Node) -> Result<QwenSvgDocument> {
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
 
-    for child in root.children() {
+    collect_audio_children(root, 0.0, &mut audio)?;
+
+    Ok(QwenSvgDocument::Audio(audio))
+}
+
+fn collect_audio_children(node: Node, base_gain_db: f32, audio: &mut CodeAudio) -> Result<()> {
+    for child in node.children() {
         if !child.is_element() {
             continue;
         }
         match child.tag_name().name() {
             "title" => audio.metadata.title = child.text().map(str::to_string),
             "desc" => audio.metadata.description = child.text().map(str::to_string),
+            "audio" => {
+                if let Some(rate) = child.attribute("rate").and_then(|s| s.parse().ok()) {
+                    audio.sample_rate = rate;
+                }
+                collect_audio_children(child, base_gain_db, audio)?;
+            }
+            "g" => {
+                let group_gain = parse_optional_f32(child, "gainDb")?;
+                collect_audio_children(child, base_gain_db + group_gain, audio)?;
+            }
             "cosine" => {
-                if let Some(cos) = parse_cosine_window(child)? {
+                if let Some(cos) = parse_cosine_window(child, base_gain_db)? {
                     audio.cosines.push(cos);
                 }
             }
@@ -394,8 +410,7 @@ pub(crate) fn parse_code_audio(root: Node) -> Result<QwenSvgDocument> {
             _ => {}
         }
     }
-
-    Ok(QwenSvgDocument::Audio(audio))
+    Ok(())
 }
 
 /// Parse a multimodal document whose children are modality-specific SVG nodes.

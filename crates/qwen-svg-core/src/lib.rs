@@ -2,8 +2,10 @@
 //!
 //! Core types, SVG parsing, and serialization for Qwen-SVG format.
 
+pub mod compose;
 pub mod document;
 pub mod edit;
+pub mod extract;
 pub mod geometry;
 mod impls;
 pub mod parser;

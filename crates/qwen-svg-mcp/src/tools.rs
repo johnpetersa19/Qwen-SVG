@@ -183,4 +183,10 @@ pub struct ExtractSvgResult {
 }
 
 /// List of all available tools
-pub const TOOLS: &[&str] = &["create_svg", "validate_svg", "edit_svg", "render_svg"];
+pub const TOOLS: &[&str] = &[
+    "create_svg",
+    "validate_svg",
+    "edit_svg",
+    "render_svg",
+    "extract_svg",
+];

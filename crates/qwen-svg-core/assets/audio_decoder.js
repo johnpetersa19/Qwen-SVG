@@ -39,10 +39,20 @@ class CodeAudioDecoder {
             const gainOffsetDb = parseFloat(el.getAttribute('gainOffsetDb') || '0');
             const binsStr = el.getAttribute('bins') || '';
 
-            const bins = binsStr.trim().split(/\s+/).filter(Boolean).map(pair => {
-                const [index, coeff] = pair.split(':');
-                return { index: parseInt(index, 10), coefficient: parseInt(coeff, 10) };
-            }).filter(b => Number.isFinite(b.index) && Number.isFinite(b.coefficient));
+            const bins = [];
+            binsStr.trim().split(/\s+/).filter(Boolean).forEach(token => {
+                const colonIdx = token.indexOf(':');
+                if (colonIdx === -1) return;
+                const startIndex = parseInt(token.slice(0, colonIdx), 10);
+                if (!Number.isFinite(startIndex)) return;
+                const coeffs = token.slice(colonIdx + 1).split(',');
+                coeffs.forEach((coeffStr, offset) => {
+                    const coefficient = parseInt(coeffStr, 10);
+                    if (Number.isFinite(coefficient)) {
+                        bins.push({ index: startIndex + offset, coefficient });
+                    }
+                });
+            });
 
             this.cosines.push({ at, gainDb: baseGainDb + gainOffsetDb, bins });
         });

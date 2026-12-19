@@ -64,6 +64,7 @@ Tools currently exposed over `stdio`:
 | `validate_svg` | Parse and semantically validate a document (optional `strict` mode). |
 | `edit_svg` | Apply a batch of `EditOperation` items (returns `applied`, `total`, `createdIds`, and `failures`). |
 | `render_svg` | Render a document to PNG (scale, width/height, and hex background color). |
+| `extract_svg` | Extract components (`paths`, `gradients`, `text`, `animations`, `audio`, `fonts`, `layers`, or `all`) to JSON files inside the sandbox. |
 
 When `--root <dir>` is set, all paths are resolved relative to the root with canonicalization of existing ancestors, blocking `..` escapes, absolute paths, and symlink escapes.
 
@@ -82,9 +83,9 @@ cargo clippy -p qwen-svg-gtk --all-targets -- -D warnings
 
 ## Current Status
 
-- **Completed and validated (Phases 1–3):** multimodal types, parser/serializer, semantic validation, `create`/`validate`/`edit` (AST + `flo_curves` boolean ops + `geo` simplification + `MultiModal` editing), PNG `render` (`resvg`), `stdio` MCP server with 4 tools + hardened sandbox, and **146 passing tests**.
-- **Partial:** `CodeAudio` (`audio_decoder.js` aligned to paper Eq. 1–3; `<audio rate>`, `<g gainDb>`, 11-band `<band>`, and RLE runs still pending in Rust) and MCP (`extract_svg` and HTTP/SSE transport pending).
-- **Pending:** `extract`, `compose`, non-PNG `render` formats, `CodeVideo` (runtime + MP4 export), `CodeLanguage` (layout + calligraphy), and GTK4 app integration.
+- **Completed and validated (Phases 1–3 + Extract + Compose):** multimodal types, parser/serializer (including `<audio rate>`, `<g gainDb>`, and RLE `bins`), semantic validation, `create`/`validate`/`edit` (AST + `flo_curves` boolean ops + `geo` simplification + `MultiModal` editing), `extract` (CLI + MCP `extract_svg`), `compose` (`overlay`, `sequence`, `grid`, `timeline`), PNG `render` (`resvg`), `stdio` MCP server with 5 tools + hardened sandbox, and **153 passing tests**.
+- **Partial:** `CodeAudio` (`audio_decoder.js` aligned to paper Eq. 1–3 + RLE parity; 11-band `<band>` noise fill and Rust encoder pending) and MCP (HTTP/SSE transport pending).
+- **Pending:** non-PNG `render` formats, `CodeVideo` (runtime + MP4 export), `CodeLanguage` (layout + calligraphy), and GTK4 app integration.
 
 ## License
 

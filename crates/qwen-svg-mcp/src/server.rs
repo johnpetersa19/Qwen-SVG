@@ -8,6 +8,7 @@ const MAX_SVG_BYTES: u64 = 16 * 1024 * 1024;
 
 use anyhow::Result;
 use qwen_svg_core::edit::apply_operations;
+use qwen_svg_core::extract::{extract_assets, ExtractKind};
 use qwen_svg_core::{
     create_document, document_to_svg, parse_qwen_svg, render_png, validate_create_options,
     validate_document, CreateDocumentOptions, DocumentKind, RenderOptions,
@@ -27,8 +28,8 @@ use tokio::signal;
 use tracing::info;
 
 use crate::tools::{
-    CreateSvgParams, CreateSvgResult, EditSvgParams, EditSvgResult, RenderSvgParams,
-    RenderSvgResult, ValidateSvgParams, ValidateSvgResult,
+    CreateSvgParams, CreateSvgResult, EditSvgParams, EditSvgResult, ExtractSvgParams,
+    ExtractSvgResult, RenderSvgParams, RenderSvgResult, ValidateSvgParams, ValidateSvgResult,
 };
 
 /// Qwen-SVG MCP server.
@@ -372,6 +373,114 @@ impl McpServer {
             success: true,
         })
     }
+
+    /// Extracts components from a Qwen-SVG document into JSON files.
+    async fn extract_svg(&self, params: ExtractSvgParams) -> Result<ExtractSvgResult, McpError> {
+        let kind = match params.what.to_ascii_lowercase().as_str() {
+            "all" => ExtractKind::All,
+            "paths" => ExtractKind::Paths,
+            "gradients" => ExtractKind::Gradients,
+            "text" => ExtractKind::Text,
+            "animations" => ExtractKind::Animations,
+            "audio" => ExtractKind::Audio,
+            "fonts" => ExtractKind::Fonts,
+            "layers" => ExtractKind::Layers,
+            other => {
+                return Err(McpError::invalid_params(
+                    format!("unsupported extract category '{other}'"),
+                    Some(serde_json::json!({ "what": other })),
+                ));
+            }
+        };
+
+        let input = self.resolve_path(&params.file)?;
+        let output_dir = self.resolve_path(&params.output_dir)?;
+        let content = self.read_svg_bounded(&input, &params.file).await?;
+        let file_for_task = params.file.clone();
+
+        let files: Vec<(&'static str, String)> = tokio::task::spawn_blocking(move || {
+            let document = parse_qwen_svg(&content).map_err(|error| {
+                McpError::invalid_params(
+                    format!("failed to parse {file_for_task}: {error}"),
+                    Some(serde_json::json!({ "file": file_for_task })),
+                )
+            })?;
+            let assets = extract_assets(&document, kind);
+            let mut out = Vec::new();
+            let push_json = |name: &'static str,
+                             json: serde_json::Result<String>,
+                             out: &mut Vec<(&'static str, String)>| {
+                json.map(|s| out.push((name, s)))
+                    .map_err(|error| McpError::internal_error(error.to_string(), None))
+            };
+            if let Some(paths) = &assets.paths {
+                push_json("paths.json", serde_json::to_string_pretty(paths), &mut out)?;
+            }
+            if let Some(gradients) = &assets.gradients {
+                push_json(
+                    "gradients.json",
+                    serde_json::to_string_pretty(gradients),
+                    &mut out,
+                )?;
+            }
+            if let Some(text) = &assets.text {
+                push_json("text.json", serde_json::to_string_pretty(text), &mut out)?;
+            }
+            if let Some(animations) = &assets.animations {
+                push_json(
+                    "animations.json",
+                    serde_json::to_string_pretty(animations),
+                    &mut out,
+                )?;
+            }
+            if let Some(audios) = &assets.audios {
+                push_json("audio.json", serde_json::to_string_pretty(audios), &mut out)?;
+            }
+            if let Some(fonts) = &assets.fonts {
+                push_json("fonts.json", serde_json::to_string_pretty(fonts), &mut out)?;
+            }
+            if let Some(layers) = &assets.layers {
+                push_json(
+                    "layers.json",
+                    serde_json::to_string_pretty(layers),
+                    &mut out,
+                )?;
+            }
+            Ok::<_, McpError>(out)
+        })
+        .await
+        .map_err(|error| {
+            McpError::internal_error(format!("extract task failed: {error}"), None)
+        })??;
+
+        tokio::fs::create_dir_all(&output_dir)
+            .await
+            .map_err(|error| {
+                McpError::internal_error(
+                    format!("failed to create {}: {error}", params.output_dir),
+                    Some(serde_json::json!({ "output_dir": params.output_dir })),
+                )
+            })?;
+
+        let mut extracted = Vec::with_capacity(files.len());
+        for (name, body) in files {
+            tokio::fs::write(output_dir.join(name), body)
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(
+                        format!("failed to write {name}: {error}"),
+                        Some(serde_json::json!({ "file": name })),
+                    )
+                })?;
+            extracted.push(name.to_string());
+        }
+
+        Ok(ExtractSvgResult {
+            output_dir: params.output_dir,
+            extracted,
+            success: true,
+        })
+    }
 }
 
 impl ServerHandler for McpServer {
@@ -418,6 +527,11 @@ impl ServerHandler for McpServer {
                     "Render a Qwen-SVG document to a PNG image on the local filesystem.",
                     input_schema::<RenderSvgParams>(),
                 ),
+                Tool::new(
+                    "extract_svg",
+                    "Extract components (paths, gradients, text, animations, audio, fonts, layers, or all) from a Qwen-SVG document to JSON files.",
+                    input_schema::<ExtractSvgParams>(),
+                ),
             ]
         });
         Ok(ListToolsResult::with_all_items(tools.clone()))
@@ -447,6 +561,11 @@ impl ServerHandler for McpServer {
             "render_svg" => {
                 let params: RenderSvgParams = parse_arguments(&request)?;
                 let result = self.render_svg(params).await?;
+                Ok(CallToolResult::success(vec![Content::json(result)?]))
+            }
+            "extract_svg" => {
+                let params: ExtractSvgParams = parse_arguments(&request)?;
+                let result = self.extract_svg(params).await?;
                 Ok(CallToolResult::success(vec![Content::json(result)?]))
             }
             name => Err(McpError::invalid_params(
