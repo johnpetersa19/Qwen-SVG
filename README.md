@@ -82,9 +82,9 @@ cargo clippy -p qwen-svg-gtk --all-targets -- -D warnings
 
 ## Current Status
 
-- **Completed and validated (Phases 1–3):** multimodal types, parser/serializer, semantic validation, `create`/`validate`/`edit` (AST + `flo_curves` boolean ops + `geo` simplification), PNG `render` (`resvg`), `stdio` MCP server with 4 tools + hardened sandbox, and **144 passing tests**.
+- **Completed and validated (Phases 1–3):** multimodal types, parser/serializer, semantic validation, `create`/`validate`/`edit` (AST + `flo_curves` boolean ops + `geo` simplification + `MultiModal` editing), PNG `render` (`resvg`), `stdio` MCP server with 4 tools + hardened sandbox, and **146 passing tests**.
 - **Partial:** `CodeAudio` (`audio_decoder.js` aligned to paper Eq. 1–3; `<audio rate>`, `<g gainDb>`, 11-band `<band>`, and RLE runs still pending in Rust) and MCP (`extract_svg` and HTTP/SSE transport pending).
-- **Pending:** `extract`, `compose`, non-PNG `render` formats, `MultiModal` editing, `CodeVideo` (runtime + MP4 export), `CodeLanguage` (layout + calligraphy), and GTK4 app integration.
+- **Pending:** `extract`, `compose`, non-PNG `render` formats, `CodeVideo` (runtime + MP4 export), `CodeLanguage` (layout + calligraphy), and GTK4 app integration.
 
 ## License
 

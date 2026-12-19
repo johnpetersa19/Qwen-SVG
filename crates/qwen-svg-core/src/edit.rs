@@ -237,27 +237,40 @@ fn operation_tag(operation: &EditOperation) -> &'static str {
 /// failures instead of aborting the batch.
 ///
 /// Element/layer operations require an image-like document (image, video or
-/// language); audio documents only accept window operations. Successfully
-/// applied operations mutate the document in place.
+/// language); audio documents only accept window operations. For multimodal
+/// documents, audio window operations target the first audio track and
+/// layer/element operations target the first visual section (image, video,
+/// or language). Successfully applied operations mutate the document in place.
 pub fn apply_operations(
     document: &mut QwenSvgDocument,
     operations: &[EditOperation],
 ) -> EditOutcome {
     match document {
         QwenSvgDocument::Audio(audio) => apply_audio_operations(audio, operations),
-        QwenSvgDocument::MultiModal { .. } => EditOutcome {
-            applied: 0,
-            created_ids: Vec::new(),
-            failures: operations
-                .iter()
-                .enumerate()
-                .map(|(index, operation)| EditFailure {
-                    index,
-                    operation: operation_tag(operation).to_string(),
-                    message: "multimodal editing is not supported yet".to_string(),
-                })
-                .collect(),
-        },
+        QwenSvgDocument::MultiModal {
+            images,
+            videos,
+            languages,
+            audios,
+        } => {
+            let mut outcome = EditOutcome::default();
+            for (index, operation) in operations.iter().enumerate() {
+                let result = match operation {
+                    EditOperation::AddCosineWindow { .. } | EditOperation::AddBandWindow { .. } => {
+                        match audios.first_mut() {
+                            Some(audio) => apply_audio_operation(audio, operation),
+                            None => Err("multimodal document has no audio track".to_string()),
+                        }
+                    }
+                    _ => match first_visual_mut(images, videos, languages) {
+                        Some(image) => apply_layer_operation(image, operation),
+                        None => Err("multimodal document has no visual section".to_string()),
+                    },
+                };
+                record_outcome(&mut outcome, index, operation, result);
+            }
+            outcome
+        }
         QwenSvgDocument::Image(_) | QwenSvgDocument::Video(_) | QwenSvgDocument::Language(_) => {
             let image = match document {
                 QwenSvgDocument::Image(image) => image,
@@ -270,22 +283,46 @@ pub fn apply_operations(
     }
 }
 
+fn first_visual_mut<'a>(
+    images: &'a mut [CodeImage],
+    videos: &'a mut [crate::types::CodeVideo],
+    languages: &'a mut [crate::types::CodeLanguage],
+) -> Option<&'a mut CodeImage> {
+    images
+        .first_mut()
+        .or_else(|| videos.first_mut().map(|video| &mut video.base_image))
+        .or_else(|| {
+            languages
+                .first_mut()
+                .map(|language| &mut language.base_image)
+        })
+}
+
+fn record_outcome(
+    outcome: &mut EditOutcome,
+    index: usize,
+    operation: &EditOperation,
+    result: LayerOpResult,
+) {
+    match result {
+        Ok(Some(created_id)) => {
+            outcome.applied += 1;
+            outcome.created_ids.push(created_id);
+        }
+        Ok(None) => outcome.applied += 1,
+        Err(message) => outcome.failures.push(EditFailure {
+            index,
+            operation: operation_tag(operation).to_string(),
+            message,
+        }),
+    }
+}
+
 fn apply_layer_operations(image: &mut CodeImage, operations: &[EditOperation]) -> EditOutcome {
     let mut outcome = EditOutcome::default();
     for (index, operation) in operations.iter().enumerate() {
         let result = apply_layer_operation(image, operation);
-        match result {
-            Ok(Some(created_id)) => {
-                outcome.applied += 1;
-                outcome.created_ids.push(created_id);
-            }
-            Ok(None) => outcome.applied += 1,
-            Err(message) => outcome.failures.push(EditFailure {
-                index,
-                operation: operation_tag(operation).to_string(),
-                message,
-            }),
-        }
+        record_outcome(&mut outcome, index, operation, result);
     }
     outcome
 }
@@ -495,56 +532,49 @@ fn apply_layer_operation(image: &mut CodeImage, operation: &EditOperation) -> La
 fn apply_audio_operations(audio: &mut CodeAudio, operations: &[EditOperation]) -> EditOutcome {
     let mut outcome = EditOutcome::default();
     for (index, operation) in operations.iter().enumerate() {
-        let result = match operation {
-            EditOperation::AddCosineWindow { window } => {
-                audio.cosines.push(CosineWindow {
-                    at_seconds: window.at_seconds,
-                    gain_offset_db: window.gain_offset_db,
-                    bins: window
-                        .bins
-                        .iter()
-                        .map(|bin| CosineBin {
-                            index: bin.index,
-                            coefficient: bin.coefficient,
-                        })
-                        .collect(),
-                });
-                Ok(None)
-            }
-            EditOperation::AddBandWindow { window } => {
-                audio.bands.push(BandWindow {
-                    at_seconds: window.at_seconds,
-                    gain_db: window.gain_db,
-                    envelope: window
-                        .envelope
-                        .iter()
-                        .map(|bin| BandBin {
-                            index: bin.index,
-                            energy: bin.energy,
-                        })
-                        .collect(),
-                });
-                Ok(None)
-            }
-            _ => Err(format!(
-                "{} requires an image-like document (image/video/language)",
-                operation_tag(operation)
-            )),
-        };
-        match result {
-            Ok(None) => outcome.applied += 1,
-            Ok(Some(created_id)) => {
-                outcome.applied += 1;
-                outcome.created_ids.push(created_id);
-            }
-            Err(message) => outcome.failures.push(EditFailure {
-                index,
-                operation: operation_tag(operation).to_string(),
-                message,
-            }),
-        }
+        let result = apply_audio_operation(audio, operation);
+        record_outcome(&mut outcome, index, operation, result);
     }
     outcome
+}
+
+fn apply_audio_operation(audio: &mut CodeAudio, operation: &EditOperation) -> LayerOpResult {
+    match operation {
+        EditOperation::AddCosineWindow { window } => {
+            audio.cosines.push(CosineWindow {
+                at_seconds: window.at_seconds,
+                gain_offset_db: window.gain_offset_db,
+                bins: window
+                    .bins
+                    .iter()
+                    .map(|bin| CosineBin {
+                        index: bin.index,
+                        coefficient: bin.coefficient,
+                    })
+                    .collect(),
+            });
+            Ok(None)
+        }
+        EditOperation::AddBandWindow { window } => {
+            audio.bands.push(BandWindow {
+                at_seconds: window.at_seconds,
+                gain_db: window.gain_db,
+                envelope: window
+                    .envelope
+                    .iter()
+                    .map(|bin| BandBin {
+                        index: bin.index,
+                        energy: bin.energy,
+                    })
+                    .collect(),
+            });
+            Ok(None)
+        }
+        _ => Err(format!(
+            "{} requires an image-like document (image/video/language)",
+            operation_tag(operation)
+        )),
+    }
 }
 
 fn find_layer_mut<'a>(layers: &'a mut [Layer], layer_id: &str) -> Option<&'a mut Layer> {
@@ -1362,5 +1392,99 @@ mod tests {
         );
         assert_eq!(bad_opacity.applied, 0);
         assert_eq!(bad_opacity.failures.len(), 2);
+    }
+
+    #[test]
+    fn multimodal_edits_visual_and_audio_sections_independently() {
+        let mut document = create_document(&CreateDocumentOptions {
+            kind: DocumentKind::Multimodal,
+            width: 320,
+            height: 240,
+            ..CreateDocumentOptions::default()
+        });
+        if let QwenSvgDocument::MultiModal { audios, .. } = &mut document {
+            audios.push(CodeAudio::default());
+        }
+
+        let outcome = apply_operations(
+            &mut document,
+            &[
+                EditOperation::AddPath {
+                    layer_id: "layer-1".to_string(),
+                    path_data: "M 0 0 L 10 10 Z".to_string(),
+                    style: None,
+                },
+                EditOperation::AddCosineWindow {
+                    window: CosineWindowParams {
+                        at_seconds: 0.25,
+                        gain_offset_db: -6.0,
+                        bins: vec![CosineBinParams {
+                            index: 21,
+                            coefficient: 6,
+                        }],
+                    },
+                },
+            ],
+        );
+        assert_eq!(outcome.applied, 2);
+        assert!(outcome.failures.is_empty());
+        assert_eq!(outcome.created_ids.len(), 1);
+
+        match &document {
+            QwenSvgDocument::MultiModal { images, audios, .. } => {
+                assert_eq!(images[0].layers[0].elements.len(), 1);
+                assert_eq!(audios[0].cosines.len(), 1);
+                assert_eq!(audios[0].cosines[0].bins[0].index, 21);
+            }
+            _ => panic!("expected multimodal document"),
+        }
+    }
+
+    #[test]
+    fn multimodal_reports_missing_audio_or_visual_section() {
+        let mut no_audio = create_document(&CreateDocumentOptions {
+            kind: DocumentKind::Multimodal,
+            width: 100,
+            height: 100,
+            ..CreateDocumentOptions::default()
+        });
+        let outcome = apply_operations(
+            &mut no_audio,
+            &[
+                EditOperation::AddPath {
+                    layer_id: "layer-1".to_string(),
+                    path_data: "M 0 0 L 10 10".to_string(),
+                    style: None,
+                },
+                EditOperation::AddCosineWindow {
+                    window: CosineWindowParams {
+                        at_seconds: 0.0,
+                        gain_offset_db: 0.0,
+                        bins: vec![],
+                    },
+                },
+            ],
+        );
+        assert_eq!(outcome.applied, 1);
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(outcome.failures[0].message.contains("no audio track"));
+
+        let mut empty = QwenSvgDocument::MultiModal {
+            images: vec![],
+            videos: vec![],
+            languages: vec![],
+            audios: vec![],
+        };
+        let empty_outcome = apply_operations(
+            &mut empty,
+            &[EditOperation::AddLayer {
+                name: "Extra".to_string(),
+            }],
+        );
+        assert_eq!(empty_outcome.applied, 0);
+        assert_eq!(empty_outcome.failures.len(), 1);
+        assert!(empty_outcome.failures[0]
+            .message
+            .contains("no visual section"));
     }
 }
