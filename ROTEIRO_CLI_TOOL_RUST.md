@@ -18,11 +18,11 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 | Linhas de código Rust | 9 454 |
 | Maior arquivo | `crates/qwen-svg-core/src/edit.rs` (956 linhas) — contrato de edição + `apply_operations` |
 | Bindings TypeScript | 84 arquivos `.ts` em `crates/qwen-svg-core/bindings/` |
-| Testes totais | 126 (99 unit + 18 integration + 3 MCP + 6 CLI e2e) |
+| Testes totais | 136 (107 unit + 18 integration + 4 MCP + 6 CLI e2e + 1 stdio e2e) |
 | `cargo fmt --check` | ✅ passa |
 | `cargo check --workspace --all-targets` | ✅ passa |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✅ passa |
-| `cargo test --workspace --all-targets` | ✅ 126 passed |
+| `cargo test --workspace --all-targets` | ✅ 136 passed |
 | CI | ✅ `.github/workflows/ci.yml` (jobs core/cli/mcp e GTK4 separados) |
 | Último commit | `190dd49` (branch `rust-cli`) |
 
@@ -43,7 +43,8 @@ Criar uma CLI em **Rust** (integrada ao projeto GTK4 existente) que permita a IA
 - ✅ **Pré-Fase 3 concluída**: `svg_parser.rs` (3 768 linhas) dividido em `parser/` (9 módulos: mod, lengths, defs, transform, style, elements, text, audio, paths) e `serializer/` (7 módulos: mod, common, defs, video, language, audio, multimodal) + `impls.rs`, com API pública preservada
 - ✅ **Contrato de edição unificado** (`core/src/edit.rs`): `EditOperation` + `StyleParams`/`PaintParams`/`TransformParams`/`AnimationParams`/`TextParams`/`CosineWindowParams`/`BandWindowParams` com serde + JsonSchema + TS — CLI (`--ops-json`/`--ops-file`) e MCP (`edit_svg`) compartilham o mesmo tipo
 - ✅ **Render PNG real** (`core/src/render.rs`): `render_png`/`render_svg_png` via `resvg` 0.51 (re-exports `resvg::usvg`/`resvg::tiny_skia`), `RenderOptions` (scale/width/height/background), `RenderError` tipado
-- ✅ **`apply_operations` real** (`core/src/edit.rs`): `EditOutcome {applied, failures[{index, operation, message}]}` — falhas por operação sem abortar o lote; busca recursiva em grupos; 11 operações de AST + janelas de áudio
+- ✅ **`apply_operations` real** (`core/src/edit.rs`): `EditOutcome {applied, failures[{index, operation, message}], created_ids}` — falhas por operação sem abortar o lote; busca recursiva em grupos; 13 operações de AST + janelas de áudio
+- ✅ **Boolean ops + simplify** (`core/src/geometry.rs`): `boolean_op` (union/difference/intersection via `flo_curves` curve-exact, com `catch_unwind` p/ inputs degenerados) e `simplify_path` (Douglas-Peucker via `geo::Simplify` + refit cúbico via `fit_curve_loop`); conversão completa PathData↔flo_curves (quadratic→cubic, arc→cubics kappa, smooth refletido)
 - ✅ Marcadores de modalidade (`data-qwen-code-*`) preservados no round-trip
 - ✅ **Layers marcadas** (`data-qwen-layer="true"`) com name/locked/visible preservados; layers invisíveis (`display="none"`) preservadas, com precedência style > atributo
 - ✅ Criação normalizada de documentos (`create_document`, `CreateDocumentOptions`, `DocumentKind`)
@@ -406,14 +407,14 @@ Obs.: `TOOLS` = `&["create_svg", "validate_svg"]`; `server.rs` expõe só essas 
 
 ---
 
-### **Fase 3: CodeImage - Edição Vetorial Completa** 🟡 **PARCIAL** (render ✅, edit AST ✅; booleanas/simplify pendentes)
+### **Fase 3: CodeImage - Edição Vetorial Completa** ✅ **CONCLUÍDA**
 | Tarefa | Descrição | Dependências | Status |
 |--------|-----------|--------------|--------|
 | 3.1 | `CodeImage::add_path()`, `remove_element()`, `update_element()` | `kurbo` + tipos existentes | ✅ `apply_operations` (add/remove/update path, set fill/stroke/opacity/transform, group/ungroup, layers) |
 | 3.2 | Gradientes: `LinearGradient`, `RadialGradient`, `GradientStop` | tipos já existem ✅ | ✅ `set_fill` aceita `GradientRef`/`PatternRef` |
 | 3.3 | Grupos hierárquicos com transform/opacity/clip_path | `Element::Group` existe ✅ | ✅ group/ungroup com busca recursiva |
-| 3.4 | Operações booleanas (union/difference/intersection) | **`flo_curves`** (path arithmetic Curve-exact) + **`i_overlay`** ou **`i_curve`** (fallback polygonal) | ❌ pendente |
-| 3.5 | Path simplification | **`geo::Simplify`** e/ou `flo_curves::bezier::path::fit_curve` (refit Bézier) | ❌ pendente |
+| 3.4 | Operações booleanas (union/difference/intersection) | **`flo_curves`** (curve-exact) | ✅ `geometry::boolean_op` + `EditOperation::BooleanOp` (catch_unwind p/ degenerados) |
+| 3.5 | Path simplification | **`geo::Simplify`** + `flo_curves::fit_curve_loop` | ✅ `geometry::simplify_path` + `EditOperation::SimplifyPath` |
 | 3.6 | Import SVG externo → `CodeImage` (preservar semântica) | parser atual ✅ | ✅ `parse_qwen_svg` + `apply_operations` |
 | 3.7 | Export PNG via `resvg` + `tiny-skia` | `resvg` + `tiny-skia` | ✅ `render_png`/`render_svg_png` + CLI `render --format png` |
 
@@ -567,7 +568,7 @@ impl CodeImage {
 | Fase | O que MCP entrega |
 |------|------------------|
 | Pré-Fase 3 (3.3-Pré) | Contrato unificado de `EditOperation` em `qwen-svg-core` — CLI (`--ops-file`/`--ops-json`) e MCP (`edit_svg`) compartilham o mesmo tipo |
-| **Fim Fase 3** | `edit_svg` + `render_svg` (PNG) + sandbox `--root` + teste e2e stdio — **produto utilizável por Claude Desktop/Cursor na Semana 3** |
+| **Fim Fase 3** | ✅ `edit_svg` + `render_svg` (PNG) + sandbox `--root` + teste e2e stdio — **produto utilizável por Claude Desktop/Cursor** |
 | **Fim Fase 4** | `render_svg` com `mp4`/`webm`/`gif` |
 | **Fim Fase 5** | `extract_svg` com `text`/`glyph_paths`/`fonts` |
 | **Fim Fase 6** | `render_svg` com `wav`/`mp3`; `extract_svg` com `audio` |
@@ -710,7 +711,7 @@ tempfile = "3.8"
 |--------|------|--------------------------|
 | 1-2 | **Fases 1 e 2** | ✅ **CONCLUÍDAS** — Core + Parser + CLI + MCP stdio + 17 bugs + 95 testes |
 | 3 | **Pré-Fase 3** | ✅ **CONCLUÍDA** — CI, modularização, roxmltree 0.21.3, EditOperation unificado, trim tokio (107 testes) |
-| 4 | **Fase 3** | ✅ `render` PNG + `edit` AST real concluídos; restam booleanas/simplify (`kurbo`+`flo_curves`/`i_overlay`) e MCP incremental |
+| 4 | **Fase 3** | ✅ **CONCLUÍDA** — render PNG, edit AST, boolean ops, simplify, MCP incremental (edit_svg/render_svg/sandbox/e2e) |
 | 5 | **Fase 4** | `CodeVideo` runtime SMIL/keyframes + MP4/WebM (pipe `ffmpeg` do sistema) + GIF |
 | 6 | **Fase 5** | `CodeLanguage` layout (`parley`/`fontdb`) + caligrafia ink (`ttf-parser`/`kurbo`) |
 | 7 | **Fase 6** | `CodeAudio` encoder/decoder (`symphonia`/`rubato`/`rustdct`/`rustfft`) + WASM |
@@ -730,4 +731,4 @@ tempfile = "3.8"
 ---
 
 *Última auditoria: 18/12/2026*
-*Versão: 4.2 — Fase 3a/3b concluídas (render PNG resvg, apply_operations com 11 ops AST; 126 testes); restam booleanas/simplify + MCP incremental*
+*Versão: 4.3 — Fase 3 CONCLUÍDA (render PNG, edit AST, boolean ops flo_curves, simplify geo+fit_curve, MCP incremental com sandbox; 136 testes)*
