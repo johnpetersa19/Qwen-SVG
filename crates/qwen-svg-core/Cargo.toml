@@ -15,6 +15,8 @@ schemars = { workspace = true }
 roxmltree = "0.21"
 quick-xml = { workspace = true, features = ["serialize"] }
 resvg = "0.51"
+flo_curves = "0.8"
+geo = "0.31"
 
 [dev-dependencies]
 serde_json = { workspace = true }

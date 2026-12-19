@@ -10,7 +10,7 @@
 use crate::parser::parse_path_data;
 use crate::types::{
     BandBin, BandWindow, CodeAudio, CodeImage, CosineBin, CosineWindow, Element, ElementId, Layer,
-    Paint, QwenSvgDocument, Style, Transform,
+    Paint, PathData, QwenSvgDocument, Style, Transform,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,16 @@ pub enum EditOperation {
         layer_id: String,
         text: TextParams,
     },
+    BooleanOp {
+        left_id: String,
+        right_id: String,
+        operation: BooleanOpKind,
+    },
+    SimplifyPath {
+        element_id: String,
+        /// Max deviation tolerance in SVG user units (default 1.0).
+        tolerance: Option<f32>,
+    },
     AddCosineWindow {
         window: CosineWindowParams,
     },
@@ -98,6 +108,16 @@ pub enum PaintParams {
     GradientRef { id: String },
     PatternRef { id: String },
     None,
+}
+
+/// Which boolean operation to run between two paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum BooleanOpKind {
+    Union,
+    Difference,
+    Intersection,
 }
 
 /// Affine transform as a 6-element matrix `[a, b, c, d, e, f]`.
@@ -215,6 +235,8 @@ fn operation_tag(operation: &EditOperation) -> &'static str {
         EditOperation::RemoveLayer { .. } => "remove_layer",
         EditOperation::AddAnimation { .. } => "add_animation",
         EditOperation::AddText { .. } => "add_text",
+        EditOperation::BooleanOp { .. } => "boolean_op",
+        EditOperation::SimplifyPath { .. } => "simplify_path",
         EditOperation::AddCosineWindow { .. } => "add_cosine_window",
         EditOperation::AddBandWindow { .. } => "add_band_window",
     }
@@ -410,6 +432,43 @@ fn apply_layer_operation(image: &mut CodeImage, operation: &EditOperation) -> La
             image.layers.remove(position);
             Ok(None)
         }
+        EditOperation::BooleanOp {
+            left_id,
+            right_id,
+            operation,
+        } => {
+            let left = take_path_data(&mut image.layers, left_id)?;
+            let right = take_path_data(&mut image.layers, right_id)?;
+            let kind = match operation {
+                BooleanOpKind::Union => crate::geometry::BooleanOpKind::Union,
+                BooleanOpKind::Difference => crate::geometry::BooleanOpKind::Difference,
+                BooleanOpKind::Intersection => crate::geometry::BooleanOpKind::Intersection,
+            };
+            let combined = crate::geometry::boolean_op(&left, &right, kind)
+                .map_err(|error| error.to_string())?;
+
+            // The result replaces the left element; the right one is consumed.
+            let left_element = with_element_in_layers(&mut image.layers, left_id)?;
+            match left_element {
+                Element::Path { data, .. } => *data = combined,
+                _ => return Err(format!("element '{left_id}' is not a path")),
+            }
+            remove_element_by_id(&mut image.layers, right_id);
+            Ok(None)
+        }
+        EditOperation::SimplifyPath {
+            element_id,
+            tolerance,
+        } => {
+            let data = take_path_data(&mut image.layers, element_id)?;
+            let simplified = crate::geometry::simplify_path(&data, tolerance.unwrap_or(1.0));
+            let element = with_element_in_layers(&mut image.layers, element_id)?;
+            match element {
+                Element::Path { data: existing, .. } => *existing = simplified,
+                _ => return Err(format!("element '{element_id}' is not a path")),
+            }
+            Ok(None)
+        }
         EditOperation::AddAnimation { .. } => Err(
             "add_animation is not implemented yet (animation runtime lands with CodeVideo)"
                 .to_string(),
@@ -580,6 +639,15 @@ fn element_style_mut(element: &mut Element) -> &mut Style {
     }
 }
 
+/// Removes an element from the layers and returns its path data.
+fn take_path_data(layers: &mut [Layer], id: &str) -> Result<PathData, String> {
+    let element = with_element_in_layers(layers, id)?;
+    match element {
+        Element::Path { data, .. } => Ok(data.clone()),
+        _ => Err(format!("element '{id}' is not a path")),
+    }
+}
+
 fn ungroup_in(elements: &mut Vec<Element>, group_id: &str) -> bool {
     for index in 0..elements.len() {
         let is_target = matches!(&elements[index], Element::Group { id, .. } if id.0 == group_id);
@@ -642,6 +710,7 @@ mod tests {
     use crate::document::{create_document, CreateDocumentOptions, DocumentKind};
     use crate::parser::parse_qwen_svg;
     use crate::serializer::document_to_svg;
+    use crate::types::{PathCommand, PathData};
 
     #[test]
     fn operations_round_trip_through_json() {
@@ -939,6 +1008,126 @@ mod tests {
         assert!(outcome.failures[0].message.contains("not found"));
         assert_eq!(outcome.failures[1].index, 2);
         assert!(outcome.failures[1].message.contains("is not a path"));
+    }
+
+    #[test]
+    fn boolean_op_unions_two_paths_and_consumes_right() {
+        let mut document = image_document();
+        let image = match &mut document {
+            QwenSvgDocument::Image(image) => image,
+            _ => unreachable!(),
+        };
+        image.layers[0].elements.push(Element::Path {
+            id: ElementId::new("left"),
+            data: parse_path_data("M 0 0 L 10 0 L 10 10 L 0 10 Z").expect("path should parse"),
+            style: Style::default(),
+        });
+        image.layers[0].elements.push(Element::Path {
+            id: ElementId::new("right"),
+            data: parse_path_data("M 5 0 L 15 0 L 15 10 L 5 10 Z").expect("path should parse"),
+            style: Style::default(),
+        });
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::BooleanOp {
+                left_id: "left".to_string(),
+                right_id: "right".to_string(),
+                operation: BooleanOpKind::Union,
+            }],
+        );
+
+        assert_eq!(outcome.applied, 1, "failures: {:?}", outcome.failures);
+        let image = match &document {
+            QwenSvgDocument::Image(image) => image,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            image.layers[0].elements.len(),
+            1,
+            "right should be consumed"
+        );
+        match &image.layers[0].elements[0] {
+            Element::Path { id, data, .. } => {
+                assert_eq!(id.0, "left", "result keeps the left id");
+                // The union spans the combined bounding box (0..15).
+                let xs: Vec<f32> = data
+                    .commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        PathCommand::Move { x, .. } => Some(*x),
+                        PathCommand::Curve { x, .. } => Some(*x),
+                        _ => None,
+                    })
+                    .collect();
+                let max_x = xs.iter().cloned().fold(f32::MIN, f32::max);
+                assert!(
+                    (max_x - 15.0).abs() < 0.1,
+                    "union should reach x=15, got {max_x}"
+                );
+            }
+            _ => panic!("expected a path element"),
+        }
+    }
+
+    #[test]
+    fn simplify_path_reduces_commands() {
+        let mut document = image_document();
+        let image = match &mut document {
+            QwenSvgDocument::Image(image) => image,
+            _ => unreachable!(),
+        };
+        // Dense polyline with near-collinear points.
+        let mut commands = vec![PathCommand::Move {
+            x: 0.0,
+            y: 0.0,
+            relative: false,
+        }];
+        for index in 1..=30 {
+            commands.push(PathCommand::Line {
+                x: index as f32,
+                y: (index as f32 * 0.05).sin(),
+                relative: false,
+            });
+        }
+        commands.push(PathCommand::Close);
+        image.layers[0].elements.push(Element::Path {
+            id: ElementId::new("dense"),
+            data: PathData {
+                commands,
+                raw: None,
+            },
+            style: Style::default(),
+        });
+
+        let before = match &document {
+            QwenSvgDocument::Image(image) => match &image.layers[0].elements[0] {
+                Element::Path { data, .. } => data.commands.len(),
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        };
+
+        let outcome = apply_operations(
+            &mut document,
+            &[EditOperation::SimplifyPath {
+                element_id: "dense".to_string(),
+                tolerance: Some(0.5),
+            }],
+        );
+
+        assert_eq!(outcome.applied, 1, "failures: {:?}", outcome.failures);
+        let after = match &document {
+            QwenSvgDocument::Image(image) => match &image.layers[0].elements[0] {
+                Element::Path { data, .. } => data.commands.len(),
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        };
+        assert!(
+            after < before,
+            "simplify should reduce commands: {after} vs {before}"
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 pub mod document;
 pub mod edit;
+pub mod geometry;
 mod impls;
 pub mod parser;
 pub mod render;
