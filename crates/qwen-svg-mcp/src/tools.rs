@@ -144,13 +144,19 @@ pub struct ValidateSvgResult {
 pub struct RenderSvgParams {
     pub file: String,
     pub output: String,
-    /// Only `png` is supported today.
+    /// Supported formats: `png`, `mp4`, `webm`, `gif`, `wav`, `mp3`.
     pub format: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub scale: Option<f32>,
     /// Opaque background color as 6 hex digits (e.g. `ffffff`).
     pub background: Option<String>,
+    /// Video frames per second (for `mp4`/`webm`, default 30).
+    pub fps: Option<u32>,
+    /// Video codec (`h264`, `h265`, `vp9`, `vp8`).
+    pub codec: Option<String>,
+    /// Video CRF quality (0-51, default 23).
+    pub crf: Option<u8>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

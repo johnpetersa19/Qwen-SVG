@@ -13,6 +13,7 @@ use color_eyre::Result;
 use commands::{
     compose::{compose_command, ComposeArgs},
     create::{create_command, CreateArgs},
+    diff::{diff_command, DiffArgs},
     edit::{edit_command, EditArgs},
     extract::{extract_command, ExtractArgs},
     mcp::{mcp_command, McpArgs},
@@ -65,6 +66,9 @@ enum Commands {
     /// Compose multiple Qwen-SVG files.
     Compose(ComposeArgs),
 
+    /// Compare two Qwen-SVG files semantically.
+    Diff(DiffArgs),
+
     /// Start the MCP server for AI integration.
     Mcp(McpArgs),
 
@@ -95,6 +99,7 @@ async fn main() -> Result<()> {
         Commands::Render(args) => render_command(args, cli.output_format),
         Commands::Extract(args) => extract_command(args, cli.output_format),
         Commands::Compose(args) => compose_command(args, cli.output_format),
+        Commands::Diff(args) => diff_command(args, cli.output_format),
         Commands::Mcp(args) => mcp_command(args).await,
         Commands::Completions { shell } => {
             clap_complete::generate(

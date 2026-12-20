@@ -225,6 +225,38 @@ async fn full_stdio_session_with_sandbox() {
     assert!(directory.path().join("extracted/paths.json").exists());
     assert!(directory.path().join("extracted/layers.json").exists());
 
+    // create_svg + render_svg wav inside the sandbox.
+    server
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "create_svg",
+                "arguments": { "type": "audio", "output": "tone.svg" }
+            }
+        }))
+        .await;
+    let response = server.read_response(8).await;
+    assert_eq!(result_content(&response)["success"], json!(true));
+
+    server
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "render_svg",
+                "arguments": { "file": "tone.svg", "output": "tone.wav", "format": "wav" }
+            }
+        }))
+        .await;
+    let response = server.read_response(9).await;
+    let wav_res = result_content(&response);
+    assert_eq!(wav_res["success"], json!(true));
+    let wav = std::fs::read(directory.path().join("tone.wav")).expect("WAV should exist");
+    assert_eq!(&wav[0..4], b"RIFF");
+
     // Path traversal is rejected by the sandbox.
     server
         .send(&json!({

@@ -312,23 +312,14 @@ impl McpServer {
         })
     }
 
-    /// Renders a document on the filesystem to a PNG image.
+    /// Renders a document on the filesystem to PNG, MP4, WebM, or WAV.
     async fn render_svg(&self, params: RenderSvgParams) -> Result<RenderSvgResult, McpError> {
-        if !params.format.eq_ignore_ascii_case("png") {
-            return Err(McpError::invalid_params(
-                format!(
-                    "format '{}' is not implemented yet; only png is supported",
-                    params.format
-                ),
-                Some(serde_json::json!({ "format": params.format })),
-            ));
-        }
-
+        let format = params.format.trim().to_ascii_lowercase();
         let input = self.resolve_path(&params.file)?;
         let output = self.resolve_path(&params.output)?;
         let content = self.read_svg_bounded(&input, &params.file).await?;
 
-        let options = RenderOptions {
+        let render_options = RenderOptions {
             scale: params.scale.unwrap_or(1.0),
             width: params.width,
             height: params.height,
@@ -339,39 +330,245 @@ impl McpServer {
                 .transpose()?,
         };
         let file_for_task = params.file.clone();
-        let png = tokio::task::spawn_blocking(move || {
-            let document = parse_qwen_svg(&content).map_err(|error| {
-                McpError::invalid_params(
-                    format!("failed to parse {file_for_task}: {error}"),
-                    Some(serde_json::json!({ "file": file_for_task })),
-                )
-            })?;
-            render_png(&document, &options).map_err(|error| {
-                McpError::internal_error(
-                    format!("failed to render {file_for_task}: {error}"),
-                    Some(serde_json::json!({ "file": file_for_task })),
-                )
-            })
-        })
-        .await
-        .map_err(|error| {
-            McpError::internal_error(format!("render task failed: {error}"), None)
-        })??;
-        let (width, height) = png_dimensions(&png);
-        tokio::fs::write(&output, &png).await.map_err(|error| {
-            McpError::internal_error(
-                format!("failed to write {}: {error}", params.output),
-                Some(serde_json::json!({ "output": params.output })),
-            )
-        })?;
 
-        Ok(RenderSvgResult {
-            output: params.output,
-            format: "png".to_string(),
-            width,
-            height,
-            success: true,
-        })
+        match format.as_str() {
+            "png" => {
+                let png = tokio::task::spawn_blocking(move || {
+                    let document = parse_qwen_svg(&content).map_err(|error| {
+                        McpError::invalid_params(
+                            format!("failed to parse {file_for_task}: {error}"),
+                            Some(serde_json::json!({ "file": file_for_task })),
+                        )
+                    })?;
+                    render_png(&document, &render_options).map_err(|error| {
+                        McpError::internal_error(
+                            format!("failed to render {file_for_task}: {error}"),
+                            Some(serde_json::json!({ "file": file_for_task })),
+                        )
+                    })
+                })
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(format!("render task failed: {error}"), None)
+                })??;
+                let (width, height) = png_dimensions(&png);
+                tokio::fs::write(&output, &png).await.map_err(|error| {
+                    McpError::internal_error(
+                        format!("failed to write {}: {error}", params.output),
+                        Some(serde_json::json!({ "output": params.output })),
+                    )
+                })?;
+
+                Ok(RenderSvgResult {
+                    output: params.output,
+                    format: "png".to_string(),
+                    width,
+                    height,
+                    success: true,
+                })
+            }
+            "mp4" | "webm" => {
+                let default_codec = if format == "webm" { "vp9" } else { "h264" };
+                let export_options = qwen_svg_core::video_export::VideoExportOptions {
+                    fps: params.fps.unwrap_or(30),
+                    codec: params.codec.unwrap_or_else(|| default_codec.to_string()),
+                    crf: params.crf.unwrap_or(23),
+                    render: render_options,
+                };
+                let output_path = output.clone();
+                let format_for_task = format.clone();
+                let (width, height) = tokio::task::spawn_blocking(move || {
+                    let document = parse_qwen_svg(&content).map_err(|error| {
+                        McpError::invalid_params(
+                            format!("failed to parse {file_for_task}: {error}"),
+                            Some(serde_json::json!({ "file": file_for_task })),
+                        )
+                    })?;
+                    let video = match &document {
+                        qwen_svg_core::QwenSvgDocument::Video(v) => v,
+                        qwen_svg_core::QwenSvgDocument::MultiModal { videos, .. }
+                            if !videos.is_empty() =>
+                        {
+                            &videos[0]
+                        }
+                        _ => {
+                            return Err(McpError::invalid_params(
+                                format!(
+                                    "rendering to {format_for_task} requires a CodeVideo document"
+                                ),
+                                None,
+                            ));
+                        }
+                    };
+                    qwen_svg_core::video_export::export_video_with_ffmpeg(
+                        video,
+                        &output_path,
+                        &export_options,
+                    )
+                    .map_err(|error| {
+                        McpError::internal_error(format!("failed to export video: {error}"), None)
+                    })?;
+                    Ok::<_, McpError>((
+                        video.base_image.width.round().max(1.0) as u32,
+                        video.base_image.height.round().max(1.0) as u32,
+                    ))
+                })
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(format!("video render task failed: {error}"), None)
+                })??;
+
+                Ok(RenderSvgResult {
+                    output: params.output,
+                    format,
+                    width,
+                    height,
+                    success: true,
+                })
+            }
+            "wav" => {
+                let wav = tokio::task::spawn_blocking(move || {
+                    let document = parse_qwen_svg(&content).map_err(|error| {
+                        McpError::invalid_params(
+                            format!("failed to parse {file_for_task}: {error}"),
+                            Some(serde_json::json!({ "file": file_for_task })),
+                        )
+                    })?;
+                    let audio = match &document {
+                        qwen_svg_core::QwenSvgDocument::Audio(a) => a,
+                        qwen_svg_core::QwenSvgDocument::MultiModal { audios, .. }
+                            if !audios.is_empty() =>
+                        {
+                            &audios[0]
+                        }
+                        _ => {
+                            return Err(McpError::invalid_params(
+                                "rendering to wav requires a CodeAudio document",
+                                None,
+                            ));
+                        }
+                    };
+                    qwen_svg_core::audio::render_wav(audio).map_err(|error| {
+                        McpError::internal_error(format!("failed to render wav: {error}"), None)
+                    })
+                })
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(format!("audio render task failed: {error}"), None)
+                })??;
+                tokio::fs::write(&output, &wav).await.map_err(|error| {
+                    McpError::internal_error(
+                        format!("failed to write {}: {error}", params.output),
+                        Some(serde_json::json!({ "output": params.output })),
+                    )
+                })?;
+
+                Ok(RenderSvgResult {
+                    output: params.output,
+                    format: "wav".to_string(),
+                    width: 0,
+                    height: 0,
+                    success: true,
+                })
+            }
+            "gif" => {
+                let fps = params.fps.unwrap_or(15);
+                let output_path = output.clone();
+                let (width, height) = tokio::task::spawn_blocking(move || {
+                    let document = parse_qwen_svg(&content).map_err(|error| {
+                        McpError::invalid_params(
+                            format!("failed to parse {file_for_task}: {error}"),
+                            Some(serde_json::json!({ "file": file_for_task })),
+                        )
+                    })?;
+                    let video = match &document {
+                        qwen_svg_core::QwenSvgDocument::Video(v) => v,
+                        qwen_svg_core::QwenSvgDocument::MultiModal { videos, .. }
+                            if !videos.is_empty() =>
+                        {
+                            &videos[0]
+                        }
+                        _ => {
+                            return Err(McpError::invalid_params(
+                                "rendering to gif requires a CodeVideo document",
+                                None,
+                            ));
+                        }
+                    };
+                    qwen_svg_core::video_export::export_gif_with_ffmpeg(
+                        video,
+                        &output_path,
+                        fps,
+                        &render_options,
+                    )
+                    .map_err(|error| {
+                        McpError::internal_error(format!("failed to export gif: {error}"), None)
+                    })?;
+                    Ok::<_, McpError>((
+                        video.base_image.width.round().max(1.0) as u32,
+                        video.base_image.height.round().max(1.0) as u32,
+                    ))
+                })
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(format!("gif render task failed: {error}"), None)
+                })??;
+
+                Ok(RenderSvgResult {
+                    output: params.output,
+                    format: "gif".to_string(),
+                    width,
+                    height,
+                    success: true,
+                })
+            }
+            "mp3" => {
+                let output_path = output.clone();
+                tokio::task::spawn_blocking(move || {
+                    let document = parse_qwen_svg(&content).map_err(|error| {
+                        McpError::invalid_params(
+                            format!("failed to parse {file_for_task}: {error}"),
+                            Some(serde_json::json!({ "file": file_for_task })),
+                        )
+                    })?;
+                    let audio = match &document {
+                        qwen_svg_core::QwenSvgDocument::Audio(a) => a,
+                        qwen_svg_core::QwenSvgDocument::MultiModal { audios, .. }
+                            if !audios.is_empty() =>
+                        {
+                            &audios[0]
+                        }
+                        _ => {
+                            return Err(McpError::invalid_params(
+                                "rendering to mp3 requires a CodeAudio document",
+                                None,
+                            ));
+                        }
+                    };
+                    qwen_svg_core::audio::export_mp3_with_ffmpeg(audio, &output_path).map_err(
+                        |error| {
+                            McpError::internal_error(format!("failed to export mp3: {error}"), None)
+                        },
+                    )
+                })
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(format!("mp3 render task failed: {error}"), None)
+                })??;
+
+                Ok(RenderSvgResult {
+                    output: params.output,
+                    format: "mp3".to_string(),
+                    width: 0,
+                    height: 0,
+                    success: true,
+                })
+            }
+            other => Err(McpError::invalid_params(
+                format!("format '{other}' is not supported; use png, mp4, webm, gif, wav, or mp3"),
+                Some(serde_json::json!({ "format": other })),
+            )),
+        }
     }
 
     /// Extracts components from a Qwen-SVG document into JSON files.
@@ -524,7 +721,7 @@ impl ServerHandler for McpServer {
                 ),
                 Tool::new(
                     "render_svg",
-                    "Render a Qwen-SVG document to a PNG image on the local filesystem.",
+                    "Render a Qwen-SVG document to PNG, MP4, WebM, GIF, WAV, or MP3 on the local filesystem.",
                     input_schema::<RenderSvgParams>(),
                 ),
                 Tool::new(

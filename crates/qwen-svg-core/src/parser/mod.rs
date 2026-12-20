@@ -21,6 +21,7 @@ use self::elements::{parse_css_keyframes, parse_element, parse_smil_animation};
 use self::lengths::{parse_length_with_reference, parse_view_box};
 pub use self::paths::{parse_path_data, path_data_to_string};
 pub(crate) use self::style::parse_color;
+pub(crate) use self::transform::parse_transform;
 
 use self::text::{parse_font_face, parse_glyph_path, parse_text_element};
 

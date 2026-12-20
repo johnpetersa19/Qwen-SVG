@@ -10,8 +10,9 @@ use std::collections::HashSet;
 pub use crate::geometry::BooleanOpKind;
 use crate::parser::parse_path_data;
 use crate::types::{
-    BandBin, BandWindow, CodeAudio, CodeImage, CosineBin, CosineWindow, Element, ElementId, Layer,
-    Paint, PathData, QwenSvgDocument, Style, Transform,
+    AnimatedAttribute, Animation, AnimationTiming, AnimationValues, BandBin, BandWindow, CodeAudio,
+    CodeImage, CodeVideo, CosineBin, CosineWindow, EasingFunction, Element, ElementId, FillMode,
+    Layer, Paint, PathData, PlaybackDirection, QwenSvgDocument, RepeatCount, Style, Transform,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -262,6 +263,13 @@ pub fn apply_operations(
                             None => Err("multimodal document has no audio track".to_string()),
                         }
                     }
+                    EditOperation::AddAnimation {
+                        target_id,
+                        animation,
+                    } => match videos.first_mut() {
+                        Some(video) => apply_add_animation(video, target_id, animation),
+                        None => Err("multimodal document has no video section".to_string()),
+                    },
                     _ => match first_visual_mut(images, videos, languages) {
                         Some(image) => apply_layer_operation(image, operation),
                         None => Err("multimodal document has no visual section".to_string()),
@@ -271,10 +279,23 @@ pub fn apply_operations(
             }
             outcome
         }
-        QwenSvgDocument::Image(_) | QwenSvgDocument::Video(_) | QwenSvgDocument::Language(_) => {
+        QwenSvgDocument::Video(video) => {
+            let mut outcome = EditOutcome::default();
+            for (index, operation) in operations.iter().enumerate() {
+                let result = match operation {
+                    EditOperation::AddAnimation {
+                        target_id,
+                        animation,
+                    } => apply_add_animation(video, target_id, animation),
+                    _ => apply_layer_operation(&mut video.base_image, operation),
+                };
+                record_outcome(&mut outcome, index, operation, result);
+            }
+            outcome
+        }
+        QwenSvgDocument::Image(_) | QwenSvgDocument::Language(_) => {
             let image = match document {
                 QwenSvgDocument::Image(image) => image,
-                QwenSvgDocument::Video(video) => &mut video.base_image,
                 QwenSvgDocument::Language(language) => &mut language.base_image,
                 _ => unreachable!("matched above"),
             };
@@ -516,17 +537,118 @@ fn apply_layer_operation(image: &mut CodeImage, operation: &EditOperation) -> La
             }
             Ok(None)
         }
-        EditOperation::AddAnimation { .. } => Err(
-            "add_animation is not implemented yet (animation runtime lands with CodeVideo)"
-                .to_string(),
-        ),
-        EditOperation::AddText { .. } => Err(
-            "add_text is not implemented yet (text editing lands with CodeLanguage)".to_string(),
-        ),
+        EditOperation::AddAnimation { .. } => {
+            Err("add_animation requires a video document".to_string())
+        }
+        EditOperation::AddText { layer_id, text } => {
+            if let Some(size) = text.font_size {
+                if !size.is_finite() || size <= 0.0 {
+                    return Err(format!(
+                        "font_size must be finite and greater than zero (got {size})"
+                    ));
+                }
+            }
+            let resolved_style = style_from_params(text.style.as_ref())?;
+            let id = generate_unique_id(image, "text");
+            let created_id = id.0.clone();
+            let layer = find_layer_mut(&mut image.layers, layer_id)
+                .ok_or_else(|| format!("layer '{layer_id}' not found"))?;
+            layer.elements.push(Element::Text {
+                id,
+                x: text.x,
+                y: text.y,
+                content: text.content.clone(),
+                style: resolved_style,
+                font_family: text.font_family.clone(),
+                font_size: text.font_size,
+                font_weight: None,
+                text_anchor: None,
+                dominant_baseline: None,
+            });
+            Ok(Some(created_id))
+        }
         EditOperation::AddCosineWindow { .. } | EditOperation::AddBandWindow { .. } => {
             Err("audio windows require an audio document".to_string())
         }
     }
+}
+
+fn apply_add_animation(
+    video: &mut CodeVideo,
+    target_id: &str,
+    params: &AnimationParams,
+) -> LayerOpResult {
+    if !params.dur.is_finite() || params.dur <= 0.0 {
+        return Err(format!(
+            "animation duration must be finite and greater than zero (got {})",
+            params.dur
+        ));
+    }
+    let attribute = match params.attribute.trim().to_ascii_lowercase().as_str() {
+        "transform" => AnimatedAttribute::Transform,
+        "opacity" => AnimatedAttribute::Opacity,
+        "fill" => AnimatedAttribute::Fill,
+        "stroke" => AnimatedAttribute::Stroke,
+        "x" => AnimatedAttribute::X,
+        "y" => AnimatedAttribute::Y,
+        "width" => AnimatedAttribute::Width,
+        "height" => AnimatedAttribute::Height,
+        "d" => AnimatedAttribute::D,
+        "offset-distance" | "offset_distance" => AnimatedAttribute::OffsetDistance,
+        "offset-rotate" | "offset_rotate" => AnimatedAttribute::OffsetRotate,
+        other => AnimatedAttribute::Custom(other.to_string()),
+    };
+    let values = if let Some(list) = &params.values {
+        if list.is_empty() {
+            return Err("animation values list must not be empty".to_string());
+        }
+        AnimationValues::Values {
+            values: list.clone(),
+        }
+    } else if let (Some(from), Some(to)) = (&params.from, &params.to) {
+        AnimationValues::FromTo {
+            from: from.clone(),
+            to: to.clone(),
+        }
+    } else {
+        return Err("animation requires either 'values' or both 'from' and 'to'".to_string());
+    };
+    let repeat_count = if params.repeat_count.eq_ignore_ascii_case("indefinite") {
+        RepeatCount::Indefinite
+    } else {
+        let count: u32 = params.repeat_count.parse().map_err(|_| {
+            format!(
+                "invalid repeat_count '{}' (expected integer or 'indefinite')",
+                params.repeat_count
+            )
+        })?;
+        RepeatCount::Count(count)
+    };
+    let fill = match params.fill.trim().to_ascii_lowercase().as_str() {
+        "forwards" | "freeze" => FillMode::Forwards,
+        "backwards" => FillMode::Backwards,
+        "both" => FillMode::Both,
+        "remove" => FillMode::Remove,
+        _ => FillMode::None,
+    };
+    let id = generate_unique_id(&video.base_image, "anim");
+    let created_id = id.0.clone();
+    video.animations.push(Animation {
+        id,
+        target: ElementId::new(target_id.to_string()),
+        attribute,
+        values,
+        timing: AnimationTiming {
+            begin: params.begin,
+            dur: params.dur,
+            end: None,
+            repeat_count,
+            fill,
+            easing: EasingFunction::Linear,
+            direction: PlaybackDirection::Normal,
+        },
+    });
+    Ok(Some(created_id))
 }
 
 fn apply_audio_operations(audio: &mut CodeAudio, operations: &[EditOperation]) -> EditOutcome {
@@ -1486,5 +1608,99 @@ mod tests {
         assert!(empty_outcome.failures[0]
             .message
             .contains("no visual section"));
+    }
+
+    #[test]
+    fn add_text_inserts_element_and_validates_font_size() {
+        let mut document = create_document(&CreateDocumentOptions {
+            kind: DocumentKind::Text,
+            width: 400,
+            height: 200,
+            ..CreateDocumentOptions::default()
+        });
+        let outcome = apply_operations(
+            &mut document,
+            &[
+                EditOperation::AddText {
+                    layer_id: "layer-1".to_string(),
+                    text: TextParams {
+                        x: 20.0,
+                        y: 60.0,
+                        content: "Hello Qwen-SVG".to_string(),
+                        font_family: Some("Instrument Serif".to_string()),
+                        font_size: Some(24.0),
+                        style: None,
+                    },
+                },
+                EditOperation::AddText {
+                    layer_id: "layer-1".to_string(),
+                    text: TextParams {
+                        x: 20.0,
+                        y: 100.0,
+                        content: "Bad".to_string(),
+                        font_family: None,
+                        font_size: Some(-5.0),
+                        style: None,
+                    },
+                },
+            ],
+        );
+        assert_eq!(outcome.applied, 1);
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(outcome.created_ids[0].starts_with("text-"));
+    }
+
+    #[test]
+    fn add_animation_targets_video_and_rejects_image() {
+        let mut image = image_document();
+        let img_res = apply_operations(
+            &mut image,
+            &[EditOperation::AddAnimation {
+                target_id: "path-0".to_string(),
+                animation: AnimationParams {
+                    attribute: "opacity".to_string(),
+                    from: Some("0".to_string()),
+                    to: Some("1".to_string()),
+                    values: None,
+                    begin: 0.0,
+                    dur: 1.5,
+                    repeat_count: "1".to_string(),
+                    fill: "forwards".to_string(),
+                },
+            }],
+        );
+        assert_eq!(img_res.applied, 0);
+        assert_eq!(img_res.failures.len(), 1);
+
+        let mut video = create_document(&CreateDocumentOptions {
+            kind: DocumentKind::Video,
+            width: 128,
+            height: 128,
+            duration: 2.0,
+            fps: 30,
+            ..CreateDocumentOptions::default()
+        });
+        let vid_res = apply_operations(
+            &mut video,
+            &[EditOperation::AddAnimation {
+                target_id: "path-0".to_string(),
+                animation: AnimationParams {
+                    attribute: "opacity".to_string(),
+                    from: Some("0".to_string()),
+                    to: Some("1".to_string()),
+                    values: None,
+                    begin: 0.0,
+                    dur: 1.5,
+                    repeat_count: "indefinite".to_string(),
+                    fill: "forwards".to_string(),
+                },
+            }],
+        );
+        assert_eq!(vid_res.applied, 1);
+        assert!(vid_res.created_ids[0].starts_with("anim-"));
+        match &video {
+            QwenSvgDocument::Video(v) => assert_eq!(v.animations.len(), 1),
+            _ => panic!("expected video document"),
+        }
     }
 }

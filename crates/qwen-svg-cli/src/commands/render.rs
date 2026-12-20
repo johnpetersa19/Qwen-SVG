@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 use color_eyre::{eyre::bail, Result};
-use qwen_svg_core::{parse_qwen_svg, RenderOptions};
+use qwen_svg_core::video_export::{export_video_with_ffmpeg, VideoExportOptions};
+use qwen_svg_core::{parse_qwen_svg, QwenSvgDocument, RenderOptions};
 use tracing::info;
 
 use crate::output::OutputFormat;
@@ -133,17 +134,7 @@ pub fn render_command(args: RenderArgs, output_format: OutputFormat) -> Result<(
         args.output.display()
     );
 
-    if args.format != RenderFormat::Png {
-        bail!(
-            "rendering to {} is not implemented yet; only png is supported",
-            args.format
-        );
-    }
-
-    let svg_content = std::fs::read_to_string(&args.input)?;
-    let document = parse_qwen_svg(&svg_content)?;
-
-    let options = RenderOptions {
+    let render_options = RenderOptions {
         scale: args.scale,
         width: args.width,
         height: args.height,
@@ -153,36 +144,198 @@ pub fn render_command(args: RenderArgs, output_format: OutputFormat) -> Result<(
             .map(parse_hex_color)
             .transpose()?,
     };
-    let png = qwen_svg_core::render_png(&document, &options)?;
-    std::fs::write(&args.output, &png)?;
 
-    let (width, height) = png_dimensions(&png);
-    match output_format {
-        OutputFormat::Text => {
-            println!(
-                "Rendered: {} (png, {}x{})",
-                args.output.display(),
-                width,
-                height
+    match args.format {
+        RenderFormat::Png => {
+            let svg_content = std::fs::read_to_string(&args.input)?;
+            let document = parse_qwen_svg(&svg_content)?;
+            let png = qwen_svg_core::render_png(&document, &render_options)?;
+            std::fs::write(&args.output, &png)?;
+
+            let (width, height) = png_dimensions(&png);
+            match output_format {
+                OutputFormat::Text => {
+                    println!(
+                        "Rendered: {} (png, {}x{})",
+                        args.output.display(),
+                        width,
+                        height
+                    );
+                }
+                OutputFormat::Json => {
+                    let result = serde_json::json!({
+                        "file": args.output,
+                        "format": "png",
+                        "width": width,
+                        "height": height,
+                    });
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                }
+                OutputFormat::Yaml => {
+                    let result = serde_json::json!({
+                        "file": args.output,
+                        "format": "png",
+                        "width": width,
+                        "height": height,
+                    });
+                    println!("{}", serde_yaml::to_string(&result)?);
+                }
+            }
+        }
+        RenderFormat::Mp4 | RenderFormat::Webm => {
+            let svg_content = std::fs::read_to_string(&args.input)?;
+            let document = parse_qwen_svg(&svg_content)?;
+            let video = match &document {
+                QwenSvgDocument::Video(video) => video,
+                QwenSvgDocument::MultiModal { videos, .. } if !videos.is_empty() => &videos[0],
+                _ => bail!("rendering to {} requires a CodeVideo document", args.format),
+            };
+            let codec = if args.format == RenderFormat::Webm && args.codec == "h264" {
+                "vp9".to_string()
+            } else {
+                args.codec
+            };
+            let export_options = VideoExportOptions {
+                fps: args.fps,
+                codec,
+                crf: args.crf,
+                render: render_options,
+            };
+            let frames = export_video_with_ffmpeg(video, &args.output, &export_options)?;
+            match output_format {
+                OutputFormat::Text => {
+                    println!(
+                        "Rendered: {} ({}, {} frames, {} fps)",
+                        args.output.display(),
+                        args.format,
+                        frames,
+                        export_options.fps
+                    );
+                }
+                OutputFormat::Json | OutputFormat::Yaml => {
+                    let result = serde_json::json!({
+                        "file": args.output,
+                        "format": args.format.to_string(),
+                        "frames": frames,
+                        "fps": export_options.fps,
+                    });
+                    if output_format == OutputFormat::Json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        println!("{}", serde_yaml::to_string(&result)?);
+                    }
+                }
+            }
+        }
+        RenderFormat::Wav => {
+            let svg_content = std::fs::read_to_string(&args.input)?;
+            let document = parse_qwen_svg(&svg_content)?;
+            let audio = match &document {
+                QwenSvgDocument::Audio(audio) => audio,
+                QwenSvgDocument::MultiModal { audios, .. } if !audios.is_empty() => &audios[0],
+                _ => bail!("rendering to wav requires a CodeAudio document"),
+            };
+            let wav = qwen_svg_core::audio::render_wav(audio)?;
+            std::fs::write(&args.output, &wav)?;
+            match output_format {
+                OutputFormat::Text => {
+                    println!(
+                        "Rendered: {} (wav, {} bytes, {} Hz)",
+                        args.output.display(),
+                        wav.len(),
+                        audio.sample_rate
+                    );
+                }
+                OutputFormat::Json | OutputFormat::Yaml => {
+                    let result = serde_json::json!({
+                        "file": args.output,
+                        "format": "wav",
+                        "bytes": wav.len(),
+                        "sample_rate": audio.sample_rate,
+                    });
+                    if output_format == OutputFormat::Json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        println!("{}", serde_yaml::to_string(&result)?);
+                    }
+                }
+            }
+        }
+        RenderFormat::Gif => {
+            let svg_content = std::fs::read_to_string(&args.input)?;
+            let document = parse_qwen_svg(&svg_content)?;
+            let video = match &document {
+                QwenSvgDocument::Video(video) => video,
+                QwenSvgDocument::MultiModal { videos, .. } if !videos.is_empty() => &videos[0],
+                _ => bail!("rendering to gif requires a CodeVideo document"),
+            };
+            let frames = qwen_svg_core::video_export::export_gif_with_ffmpeg(
+                video,
+                &args.output,
+                args.fps,
+                &render_options,
+            )?;
+            match output_format {
+                OutputFormat::Text => {
+                    println!(
+                        "Rendered: {} (gif, {} frames, {} fps)",
+                        args.output.display(),
+                        frames,
+                        args.fps
+                    );
+                }
+                OutputFormat::Json | OutputFormat::Yaml => {
+                    let result = serde_json::json!({
+                        "file": args.output,
+                        "format": "gif",
+                        "frames": frames,
+                        "fps": args.fps,
+                    });
+                    if output_format == OutputFormat::Json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        println!("{}", serde_yaml::to_string(&result)?);
+                    }
+                }
+            }
+        }
+        RenderFormat::Mp3 => {
+            let svg_content = std::fs::read_to_string(&args.input)?;
+            let document = parse_qwen_svg(&svg_content)?;
+            let audio = match &document {
+                QwenSvgDocument::Audio(audio) => audio,
+                QwenSvgDocument::MultiModal { audios, .. } if !audios.is_empty() => &audios[0],
+                _ => bail!("rendering to mp3 requires a CodeAudio document"),
+            };
+            let wav_bytes = qwen_svg_core::audio::export_mp3_with_ffmpeg(audio, &args.output)?;
+            match output_format {
+                OutputFormat::Text => {
+                    println!(
+                        "Rendered: {} (mp3, {} source bytes, {} Hz)",
+                        args.output.display(),
+                        wav_bytes,
+                        audio.sample_rate
+                    );
+                }
+                OutputFormat::Json | OutputFormat::Yaml => {
+                    let result = serde_json::json!({
+                        "file": args.output,
+                        "format": "mp3",
+                        "source_bytes": wav_bytes,
+                        "sample_rate": audio.sample_rate,
+                    });
+                    if output_format == OutputFormat::Json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        println!("{}", serde_yaml::to_string(&result)?);
+                    }
+                }
+            }
+        }
+        other => {
+            bail!(
+                "rendering to {other} is not implemented yet; supported formats: png, mp4, webm, gif, wav, mp3"
             );
-        }
-        OutputFormat::Json => {
-            let result = serde_json::json!({
-                "file": args.output,
-                "format": "png",
-                "width": width,
-                "height": height,
-            });
-            println!("{}", serde_json::to_string_pretty(&result)?);
-        }
-        OutputFormat::Yaml => {
-            let result = serde_json::json!({
-                "file": args.output,
-                "format": "png",
-                "width": width,
-                "height": height,
-            });
-            println!("{}", serde_yaml::to_string(&result)?);
         }
     }
 

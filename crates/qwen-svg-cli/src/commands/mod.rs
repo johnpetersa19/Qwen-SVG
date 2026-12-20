@@ -2,6 +2,7 @@
 
 pub mod compose;
 pub mod create;
+pub mod diff;
 pub mod edit;
 pub mod extract;
 pub mod mcp;
